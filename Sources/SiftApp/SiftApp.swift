@@ -28,14 +28,14 @@ struct SiftApp: App {
                     Task { await workspace.startRecording(title: "") }
                 }
                 .keyboardShortcut("n")
-                .disabled(workspace.recordingID != nil)
+                .disabled(workspace.recordingID != nil || workspace.startingRecording || workspace.stoppingRecording)
                 Button("오디오 가져오기…") { workspace.importAudio() }
                     .keyboardShortcut("i")
             }
             CommandMenu("녹음") {
-                Button(workspace.recordingNeedsSave ? "녹음 저장 다시 시도" : "녹음 중지") { Task { await workspace.stopRecording() } }
+                Button(workspace.recordingID == nil && !workspace.startingRecording ? "녹음 중지" : workspace.recordingActionTitle) { Task { await workspace.stopRecording() } }
                     .keyboardShortcut(".", modifiers: [.command])
-                    .disabled(workspace.recordingID == nil || workspace.startingRecording || workspace.stoppingRecording)
+                    .disabled((workspace.recordingID == nil && !workspace.startingRecording) || workspace.stoppingRecording)
                 Button("자료 첨부…") { workspace.attachReferences() }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                     .disabled(workspace.selectedDocument == nil)
@@ -54,14 +54,14 @@ struct SiftApp: App {
 
 final class SiftAppDelegate: NSObject, NSApplicationDelegate {
     weak var workspace: WorkspaceModel?
-    private var waitingForLocalWork = false
+    private var waitingForQuit = false
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if waitingForLocalWork { return .terminateLater }
+        if waitingForQuit { return .terminateLater }
         let work = workspace?.quitWork ?? (WorkspaceModel.hasActiveWork ? .otherWork : .idle)
         let savedDrafts = workspace.map { DocumentTextWriter.shared.flushAll(model: $0) } ?? true
         if !savedDrafts {
@@ -76,18 +76,20 @@ final class SiftAppDelegate: NSObject, NSApplicationDelegate {
         guard work != .idle else { return .terminateNow }
         let alert = NSAlert()
         alert.addButton(withTitle: "Sift로 돌아가기")
+        if let workspace, workspace.startingRecording, !workspace.stoppingRecording, !workspace.capture.isRecording,
+           let id = workspace.recordingID {
+            alert.messageText = "녹음 입력을 준비하고 있습니다"
+            alert.informativeText = "준비를 취소하고 종료할 수 있습니다. 이미 녹음이 시작되었다면 Sift에서 녹음을 중지해 주세요."
+            alert.addButton(withTitle: "준비 취소 후 종료")
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            return finishQuit(sender, workspace: workspace) { await workspace.cancelPreparationForQuit(id: id, writer: .shared) }
+        }
         if work == .localProcessing, let workspace {
             alert.messageText = "로컬 작업이 진행 중입니다"
             alert.informativeText = "저장된 원본과 전사는 유지됩니다. 녹음 후 전사가 남아 있으면 다음에 녹음을 열어 ‘계속’을 눌러 주세요."
             alert.addButton(withTitle: "작업 취소 후 종료")
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
-            waitingForLocalWork = true
-            Task {
-                let mayQuit = await workspace.cancelLocalWorkForQuit(writer: .shared)
-                self.waitingForLocalWork = false
-                sender.reply(toApplicationShouldTerminate: mayQuit)
-            }
-            return .terminateLater
+            return finishQuit(sender, workspace: workspace) { await workspace.cancelLocalWorkForQuit(writer: .shared) }
         }
         if work == .recording {
             alert.messageText = "녹음을 저장한 뒤 종료해 주세요"
@@ -98,6 +100,28 @@ final class SiftAppDelegate: NSObject, NSApplicationDelegate {
         }
         alert.runModal()
         return .terminateCancel
+    }
+
+    @MainActor private func finishQuit(_ sender: NSApplication, workspace: WorkspaceModel,
+                            after operation: @escaping @MainActor () async -> Bool) -> NSApplication.TerminateReply {
+        waitingForQuit = true
+        Task {
+            let mayQuit = await operation()
+            self.waitingForQuit = false
+            sender.reply(toApplicationShouldTerminate: mayQuit)
+            if !mayQuit {
+                let alert = NSAlert()
+                alert.messageText = "Sift를 종료하지 않았습니다"
+                if workspace.recordingNeedsSave || !DocumentTextWriter.shared.pending.isEmpty {
+                    alert.informativeText = "변경 사항을 저장하지 못했습니다. 저장 공간과 접근 권한을 확인한 뒤 다시 시도해 주세요."
+                } else {
+                    alert.informativeText = "녹음이나 다른 작업의 상태가 변경되었습니다. 진행 상황을 확인한 뒤 다시 종료해 주세요."
+                }
+                alert.addButton(withTitle: "확인")
+                alert.runModal()
+            }
+        }
+        return .terminateLater
     }
 }
 

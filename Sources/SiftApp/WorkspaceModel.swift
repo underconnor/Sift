@@ -59,6 +59,7 @@ final class WorkspaceModel: ObservableObject {
     @Published var stoppingRecording = false
     @Published var startingRecording = false
     @Published private(set) var recordingNeedsSave = false
+    private var recordingPreparation: Task<Void, Never>?
 
     private struct PendingRecordingResult {
         let assets: [AudioAsset]
@@ -70,8 +71,16 @@ final class WorkspaceModel: ObservableObject {
 
     var recordingStatus: String {
         if recordingNeedsSave { return "저장 대기" }
+        if startingRecording && stoppingRecording { return "준비 취소 중…" }
         if stoppingRecording { return "저장 중…" }
         return startingRecording ? "입력 준비 중" : "녹음 중"
+    }
+
+    var recordingActionTitle: String {
+        if recordingNeedsSave { return "저장 다시 시도" }
+        if startingRecording { return stoppingRecording ? "준비 취소 중…" : "준비 취소" }
+        if stoppingRecording { return "녹음 저장 중…" }
+        return recordingID == nil ? "새 녹음" : "녹음 중지"
     }
 
     enum CloudAction { case transcribe, summarize }
@@ -81,7 +90,7 @@ final class WorkspaceModel: ObservableObject {
         let modelID: String
         let includeReferences: Bool
     }
-    let capture = CaptureController()
+    let capture: CaptureController
     private(set) var store: LibraryStore?
     private var subscriptions: Set<AnyCancellable> = []
     private var lastCheckpoint: Date = .distantPast
@@ -112,9 +121,10 @@ final class WorkspaceModel: ObservableObject {
         if errorMessage == message { errorMessage = nil }
     }
 
-    init(library: LibraryStore? = nil, captureErrorEvents: AnyPublisher<String?, Never>? = nil,
+    init(library: LibraryStore? = nil, capture captureController: CaptureController? = nil, captureErrorEvents: AnyPublisher<String?, Never>? = nil,
          captureAttention: (@MainActor (Bool) -> Void)? = nil,
          apiKeyLoader: @escaping () throws -> String? = { try SecureKeyStore.load() }) {
+        self.capture = captureController ?? CaptureController()
         self.captureAttention = captureAttention ?? Self.dockCaptureAttention()
         self.apiKeyLoader = apiKeyLoader
         do {
@@ -191,6 +201,13 @@ final class WorkspaceModel: ObservableObject {
         let tasks = Array(localTasks.values)
         for task in tasks { task.cancel() }
         for task in tasks { await task.value }
+        return quitWork == .idle && writer.flushAll(model: self)
+    }
+
+    func cancelPreparationForQuit(id: UUID, writer: DocumentTextWriter) async -> Bool {
+        guard recordingID == id, startingRecording, !stoppingRecording, !capture.isRecording,
+              writer.flushAll(model: self) else { return false }
+        await stopRecording()
         return quitWork == .idle && writer.flushAll(model: self)
     }
 
@@ -273,15 +290,23 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func startRecording(title: String) async {
-        guard !capture.isRecording, recordingID == nil, let store else { return }
+        guard !startingRecording, !stoppingRecording, !capture.isRecording, recordingID == nil, let store else { return }
+        startingRecording = true
+        let preparation = Task { await prepareRecording(title: title, store: store) }
+        recordingPreparation = preparation
+        await withTaskCancellationHandler { await preparation.value } onCancel: { preparation.cancel() }
+    }
+
+    private func prepareRecording(title: String, store: LibraryStore) async {
+        defer { startingRecording = false; recordingPreparation = nil }
+        guard !Task.isCancelled else { return }
         for (id, task) in localTasks {
             task.cancel()
             patch(id: id) {
                 if $0.pendingLocalFinalizationFrom == nil { $0.addTranscriptionWarning("새 녹음을 우선하기 위해 이전 AI 처리를 중단했습니다. 필요하면 다시 실행해 주세요.") }
             }
         }
-        startingRecording = true
-        defer { startingRecording = false }
+        var requestedCapture = false
         do {
             let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
             var document = RecordingDocument(title: name.isEmpty ? "새 녹음 · \(Date().formatted(date: .abbreviated, time: .shortened))" : name)
@@ -305,24 +330,36 @@ final class WorkspaceModel: ObservableObject {
                 self.patch(id: id, persist: Date().timeIntervalSince(self.lastCheckpoint) >= 4) { $0.segments = rows }
             }
             idleSleepActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Sift recording")
-            try await capture.start(directory: store.directory(for: document.id), source: frozen.captureSource, language: frozen.language.inferenceCode, liveCaptions: false)
+            let directory = try store.directory(for: document.id)
+            requestedCapture = true
+            try await capture.start(directory: directory, source: frozen.captureSource, language: frozen.language.inferenceCode, liveCaptions: false)
             showRecordingSetup = false
         } catch {
-            if let id = recordingID { patch(id: id) { $0.status = .failed; $0.lastError = error.localizedDescription } }
+            let message = error is CancellationError
+                ? ["녹음 준비를 취소했습니다.", requestedCapture ? capture.errorMessage : nil].compactMap { $0 }.joined(separator: "\n")
+                : error.localizedDescription
             localAI.abandon()
             capture.onPCMChunk = nil
-            releaseRecordingActivity()
             recordingPreferences = nil
-            recordingID = nil
-            Self.hasActiveWork = !busyRecordings.isEmpty
-            errorMessage = error.localizedDescription
+            if let id = recordingID {
+                let rows = documents.first { $0.id == id }?.segments ?? []
+                finishRecording(assets: requestedCapture ? capture.retainedAssets : [], duration: requestedCapture ? capture.elapsed : 0,
+                                segments: rows, failure: message)
+            } else { errorMessage = message }
         }
     }
 
     func stopRecording() async {
-        guard recordingID != nil, !stoppingRecording, !startingRecording else { return }
+        guard (recordingID != nil || recordingPreparation != nil), !stoppingRecording else { return }
+        guard !startingRecording || recordingPreparation != nil else { return }
         stoppingRecording = true
         defer { stoppingRecording = false }
+        if let preparation = recordingPreparation {
+            preparation.cancel()
+            await preparation.value
+            // A completed startup may already have armed the inputs. Stop and seal that recording normally.
+            guard recordingID != nil, pendingRecordingResult == nil else { return }
+        }
         if let pending = pendingRecordingResult {
             finishRecording(assets: pending.assets, duration: pending.duration, segments: pending.segments, failure: pending.failure)
             return

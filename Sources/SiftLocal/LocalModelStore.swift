@@ -137,4 +137,3 @@ struct LocalModelStore: Sendable {
         progress(1)
     }
 }
-

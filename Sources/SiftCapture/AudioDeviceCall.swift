@@ -2,21 +2,28 @@ import Foundation
 
 /// HAL calls may block synchronously in an audio-server IPC. Only the waiting caller times out.
 /// The serial worker keeps its resources until the call and any late rollback have returned.
-final class TapHALCall: @unchecked Sendable {
-    let queue = DispatchQueue(label: "Sift.capture.system-tap-control", qos: .userInitiated)
+final class AudioDeviceCall: @unchecked Sendable {
+    let queue: DispatchQueue
+    private let busyMessage: String
     private let lock = NSLock()
     private var occupied = false
 
-    func perform(timeout: DispatchTimeInterval, message: String,
+    init(label: String, busyMessage: String) {
+        queue = DispatchQueue(label: label, qos: .userInitiated)
+        self.busyMessage = busyMessage
+    }
+
+    func perform(timeout: DispatchTimeInterval, message: String, cancellable: Bool = true,
                  operation: @escaping @Sendable (() throws -> Void) throws -> Void,
                  rollbackIfLate: @escaping @Sendable () -> Void = {}) async throws {
+        if cancellable { try Task.checkCancellation() }
         let admitted = lock.withLock {
             guard !occupied else { return false }
             occupied = true
             return true
         }
         guard admitted else {
-            throw CaptureFailure("이전 시스템 오디오 요청이 아직 macOS에서 응답하지 않았습니다. 잠시 후 다시 시도해 주세요.")
+            throw CaptureFailure(busyMessage)
         }
         let reply = Reply()
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout) { [weak reply] in
@@ -32,28 +39,36 @@ final class TapHALCall: @unchecked Sendable {
                 self.lock.withLock { self.occupied = false }
             }
         }
-        try await withTaskCancellationHandler {
-            for try await _ in reply.stream {}
-            try Task.checkCancellation()
-        } onCancel: { reply.abandon(CancellationError()) }
+        if cancellable {
+            try await withTaskCancellationHandler { try await reply.value() }
+                onCancel: { reply.abandon(CancellationError()) }
+        } else {
+            try await reply.value()
+        }
     }
 
-    /// The stream buffers a terminal result even when cancellation or completion races registration.
+    // Exactly one side gets ownership. If success wins a cancellation race the caller
+    // receives success, so its normal shutdown path still owns the active device.
     private final class Reply: @unchecked Sendable {
-        let stream: AsyncThrowingStream<Void, Error>
-        private let continuation: AsyncThrowingStream<Void, Error>.Continuation
         private let lock = NSLock()
-        private var resolved = false
+        private var result: Result<Void, Error>?
+        private var continuation: CheckedContinuation<Void, Error>?
         private var abandoned: Error?
 
-        init() { (stream, continuation) = AsyncThrowingStream<Void, Error>.makeStream() }
+        func value() async throws {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.withLock {
+                    if let result { continuation.resume(with: result) }
+                    else { self.continuation = continuation }
+                }
+            }
+        }
 
         func abandon(_ error: Error) {
             lock.withLock {
-                guard !resolved else { return }
-                resolved = true
+                guard result == nil else { return }
                 abandoned = error
-                continuation.finish(throwing: error)
+                resolve(.failure(error))
             }
         }
 
@@ -63,15 +78,17 @@ final class TapHALCall: @unchecked Sendable {
 
         func finish(_ result: Result<Void, Error>, beforeReply: () -> Void) -> Bool {
             lock.withLock {
-                guard !resolved else { return false }
-                resolved = true
+                guard self.result == nil else { return false }
                 beforeReply()
-                switch result {
-                case .success: continuation.finish()
-                case .failure(let error): continuation.finish(throwing: error)
-                }
+                resolve(result)
                 return true
             }
+        }
+
+        private func resolve(_ result: Result<Void, Error>) {
+            self.result = result
+            continuation?.resume(with: result)
+            continuation = nil
         }
     }
 }

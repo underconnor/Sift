@@ -2,6 +2,17 @@
 
 Checked items state what was built and how it was checked. Open items require additional evidence on a Mac, in a client, or against the provider. The [verification record](docs/verification.md) describes the fixtures, hands-on checks and remaining limits.
 
+## Refinement pass (after the local recording core)
+
+- [ ] Cross-check every original instruction against implemented behavior and current QA evidence.
+- [ ] Improve small text/controls and replace dropdown-heavy model/input settings with clearer choices.
+- [ ] Add app language selection and retain separate transcription-language settings.
+- [ ] Add preconfigured API provider/model connections, key-only setup, estimated cost, usage and budget warnings. Cross-device sync stays deferred.
+- [ ] Add dedicated MCP and speaker-separation settings.
+- [ ] Add Cmd+K library search and index build/rebuild/status controls.
+- [ ] Refine document/category/table management and live-transcript motion.
+- [ ] Run faster Astra macro QA plus independent UX/reliability critique, fix supported findings, and repeat focused checks.
+
 ## Local-first milestone (current)
 
 - [x] Replace the unavailable Korean Apple Speech dependency with downloadable WhisperKit models and actual Korean/English offline inference.
@@ -11,10 +22,10 @@ Checked items state what was built and how it was checked. Open items require ad
 - [x] Add on-demand local summary/title, opt-in automatic summary, summary provenance and user-title protection.
 - [x] Add optional local anonymous speaker analysis after recording with an isolated helper process.
 - [x] Keep reference-assisted retranscription separate for review; retain originals and user edits.
-- [ ] Complete final native UI checks and two independent Claude review dispositions.
-- [ ] Package, install and publish this local-first revision after builders hand off.
+- [x] Complete native UI checks and two independent Claude review dispositions: 7.5/10 and 8/10 accepted the local developer preview; see current verification limits.
+- [x] Package, install and publish this local-first revision after builders hand off. The installed 0.2 app and bundled MCP passed their checks.
 - [ ] Measure broad human-speech quality, sustained recording energy and device transitions.
-- [ ] Deferred by user: cloud provider expansion, API budget/usage controls and cross-device cloud sync.
+- [ ] Cross-device cloud sync remains deferred. API provider expansion and budget/usage controls were restored in the later refinement request above.
 
 The older checklist below records the original preview's evidence. [Current local verification](docs/local-verification.md) replaces its Apple Speech-only limitation.
 
@@ -33,7 +44,8 @@ The older checklist below records the original preview's evidence. [Current loca
 - [x] Implement a floating caption window and in-recording transcript search. Test partial/final caption handling, recognition-window rollover and timeout with simulated callbacks.
 - [x] Implement permission and interruption reporting. Test cancellation during authorization, retained partial audio and startup recovery without prompting for access to a real device.
 - [x] Implement speaker timestamps, playback, track selection, a seekable timeline and ten-second skips. Select a four-second timestamp in the running app and observe playback from that position.
-- [ ] Record and play back real microphone, system and mixed inputs. Check grant, deny, revocation, device changes, drift and recovery after a sustained session.
+- [x] Record actual microphone, system and mixed inputs; confirm live text, saved originals, playback and seeking in an isolated library. See the current local verification record.
+- [ ] Qualify permission revocation, device changes, drift and recovery after a sustained session.
 - [x] Replace unavailable Korean Speech assets with verified local model inference. Real GUI/live-input validation is tracked in the current milestone.
 - [ ] Measure energy during representative recording sessions with captions enabled and disabled. Idle process samples alone do not measure recording power.
 

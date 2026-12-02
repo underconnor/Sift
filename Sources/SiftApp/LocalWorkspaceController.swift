@@ -265,7 +265,10 @@ final class LocalWorkspaceController: ObservableObject {
         captionStatus = speechFailure ?? "로컬 전사 저장됨"
         return (result, speechFailure)
     }
-    func abandon() { recordingToken = nil; inputGate.cancel(); sessions = [:]; publish = nil }
+    func abandon() {
+        recordingToken = nil; inputGate.cancel(); sessions = [:]; publish = nil
+        captionStatus = "녹음을 시작하면 실시간 자막이 표시됩니다."
+    }
 }
 
 /// Cancellation releases the capture reader even while Core ML is still returning.

@@ -25,25 +25,27 @@ public final class CaptureController: ObservableObject {
     private var mixing: Task<Void, Error>?
     private var skipsMix = false
     private var stopFailure: String?
-    private var engine: AVAudioEngine?
-    private var engineObserver: NSObjectProtocol?
+    private let microphone: MicrophoneInput
+    private var microphoneStarted = false
     private var systemTap: SystemAudioTap?
     private var usesSystemTap = false
     private var stream: SCStream?
     private var streamStarted = false
     private var timer: Timer?
     private var epoch: Double?
-    private let microphoneAccess: () async throws -> Void
+    private let microphoneAuthorization: MicrophoneAuthorization
 
     private let makeSystemTap: () -> SystemAudioTap
 
-    public init() {
-        microphoneAccess = Self.requireMicrophone
-        makeSystemTap = { SystemAudioTap() }
+    public convenience init() {
+        self.init(microphoneAccess: Self.requireMicrophone)
     }
 
-    init(microphoneAccess: @escaping () async throws -> Void, makeSystemTap: @escaping () -> SystemAudioTap = { SystemAudioTap() }) {
-        self.microphoneAccess = microphoneAccess
+    init(microphoneAccess: @escaping @MainActor () async throws -> Void,
+         microphonePermissionTimeout: Duration = .seconds(60), microphone: MicrophoneInput = MicrophoneInput(),
+         makeSystemTap: @escaping () -> SystemAudioTap = { SystemAudioTap() }) {
+        microphoneAuthorization = MicrophoneAuthorization(timeout: microphonePermissionTimeout, requestAccess: microphoneAccess)
+        self.microphone = microphone
         self.makeSystemTap = makeSystemTap
     }
 
@@ -54,10 +56,10 @@ public final class CaptureController: ObservableObject {
         let handler = onPCMChunk
         onPCMChunk = nil
         let task = Task {
+            defer { startup = nil }
             try await prepare(directory: directory, source: source, language: language, liveCaptions: liveCaptions, handler: handler)
         }
         startup = task
-        defer { startup = nil }
         try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
@@ -85,7 +87,7 @@ public final class CaptureController: ObservableObject {
             guard source != .imported else { throw CaptureFailure("가져온 파일은 실시간 녹음 입력으로 사용할 수 없습니다.") }
             let wantsMic = source == .microphone || source == .mixed
             let wantsSystem = source == .system || source == .mixed
-            if wantsMic { try await microphoneAccess() }
+            if wantsMic { try await microphoneAuthorization.wait() }
             try Task.checkCancellation()
             let recognizer = liveCaptions ? await localRecognizer(language: language, source: source) : nil
             try Task.checkCancellation()
@@ -125,7 +127,10 @@ public final class CaptureController: ObservableObject {
             }
             if wantsSystem { try await startSystemAudio(pipeline) }
             try Task.checkCancellation()
-            if wantsMic { try startMicrophone(pipeline) }
+            if wantsMic {
+                try await microphone.start(pipeline)
+                microphoneStarted = true
+            }
             try Task.checkCancellation()
             _ = try arm(pipeline)
         } catch {
@@ -260,24 +265,6 @@ public final class CaptureController: ObservableObject {
         return try await task.value
     }
 
-    private func startMicrophone(_ pipeline: CaptureAudioIO) throws {
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw CaptureFailure("사용 가능한 마이크가 없습니다.") }
-        try format.requireWritablePCM()
-        input.installTap(onBus: 0, bufferSize: 2_048, format: nil) { @Sendable buffer, time in
-            pipeline.acceptMicrophone(buffer, time: time)
-        }
-        self.engine = engine
-        engine.prepare()
-        try engine.start()
-        engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
-                                                               object: engine, queue: nil) { _ in
-            pipeline.queue.async { pipeline.fail("마이크 구성이 변경되어 녹음이 중단되었습니다. 입력 장치를 확인해 주세요.") }
-        }
-    }
-
     private func startSystemAudio(_ pipeline: CaptureAudioIO) async throws {
         if #available(macOS 14.4, *) {
             let tap = makeSystemTap()
@@ -306,10 +293,16 @@ public final class CaptureController: ObservableObject {
     }
 
     private func haltInputs(_ pipeline: CaptureAudioIO?) async -> String? {
-        if let engineObserver { NotificationCenter.default.removeObserver(engineObserver) }
-        engineObserver = nil
-        if let engine { engine.stop(); engine.inputNode.removeTap(onBus: 0) }
-        engine = nil
+        var failures: [String] = []
+        if microphoneStarted {
+            microphoneStarted = false
+            if let message = await microphone.stop() { failures.append(message) }
+        }
+        if let message = await haltSystemInput(pipeline) { failures.append(message) }
+        return failures.isEmpty ? nil : failures.joined(separator: "\n")
+    }
+
+    private func haltSystemInput(_ pipeline: CaptureAudioIO?) async -> String? {
         if usesSystemTap, systemTap != nil { return await releaseSystemTap() }
         let stream = self.stream
         self.stream = nil
@@ -333,7 +326,7 @@ public final class CaptureController: ObservableObject {
         return error
     }
 
-    private static func requireMicrophone() async throws {
+    private nonisolated static func requireMicrophone() async throws {
         let status = AVCaptureDevice.authorizationStatus(for: .audio)
         if status == .authorized { return }
         if status == .notDetermined, await AVCaptureDevice.requestAccess(for: .audio) { return }

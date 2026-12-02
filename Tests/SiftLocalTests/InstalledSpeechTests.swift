@@ -1,14 +1,48 @@
 import AVFoundation
 import Foundation
 import SiftCore
+import WhisperKit
 import XCTest
 @testable import SiftLocal
 
 final class InstalledSpeechTests: XCTestCase {
+    func testShortTailDecisionRequiresWordAlignmentOfTheWholePrefix() async throws {
+        func row(_ text: String, _ start: Float, _ end: Float) -> TranscriptionSegment {
+            let tokens = text.split(separator: " ")
+            let step = (end - start) / Float(tokens.count)
+            let words = tokens.enumerated().map { index, token in
+                WordTiming(word: " " + token, tokens: [index], start: start + Float(index) * step,
+                           end: start + Float(index + 1) * step, probability: 1)
+            }
+            return TranscriptionSegment(start: start, end: end, text: text, words: words)
+        }
+        let introduction = row(" We agreed.", 0, 2)
+        let preceding = row(" Finish the report by Friday.", 2, 6)
+        let spokenTail = row(" Thank you.", 6, 6.7)
+        let decoded = [introduction, preceding, spokenTail]
+        var unaligned = introduction
+        unaligned.words = nil
+        for (aligned, retainTail) in [(decoded, true), ([introduction, preceding], false),
+                                      ([preceding], true), ([introduction, row(" Finish by Thursday.", 2, 6)], true),
+                                      ([unaligned, preceding], true)] {
+            var checked = false
+            let result = try await LocalWhisperRuntime.checkShortTail(decoded, duration: 7) {
+                checked = true
+                return aligned
+            }
+            XCTAssertTrue(checked, "The synthetic timing must exercise the alignment branch.")
+            XCTAssertEqual(result, retainTail ? decoded : [introduction, preceding])
+        }
+        let single = try await LocalWhisperRuntime.checkShortTail([spokenTail], duration: 7) {
+            XCTFail("A standalone sign-off should not trigger a tail check.")
+            return []
+        }
+        XCTAssertEqual(single, [spokenTail])
+    }
+
     func testWordAlignmentChecksShortTailAgainstPublicSpeechFixtures() async throws {
-        let env = ProcessInfo.processInfo.environment
-        guard let jfk = env["SIFT_LOCAL_TEST_MIXED_SYSTEM_CAF"], let spokenThanks = env["SIFT_LOCAL_TEST_THANKS_WAV"] else {
-            throw XCTSkip("Set the authorized system playback and the generated spoken sign-off fixtures.")
+        guard let jfk = ProcessInfo.processInfo.environment["SIFT_LOCAL_TEST_MIXED_SYSTEM_CAF"] else {
+            throw XCTSkip("Set the authorized public JFK system playback fixture.")
         }
         let folder = URL.applicationSupportDirectory.appendingPathComponent("Sift/Models/openai_whisper-large-v3-v20240930_626MB")
         let runtime = try await LocalWhisperRuntime(folder: folder)
@@ -19,6 +53,14 @@ final class InstalledSpeechTests: XCTestCase {
         XCTAssertEqual(window.count, 188_000, "Expected the recorded 4.50–16.25 second playback window.")
         let passage = try await runtime.decode(window, language: "en", context: "").map(\.text).joined(separator: " ")
         XCTAssertTrue(passage.hasSuffix("what you can do for your country."), "The playback gained an unsupported sign-off.")
+    }
+
+    func testGeneratedSpokenSignoffIsPreserved() async throws {
+        guard let spokenThanks = ProcessInfo.processInfo.environment["SIFT_LOCAL_TEST_THANKS_WAV"] else {
+            throw XCTSkip("Set the generated spoken sign-off fixture.")
+        }
+        let folder = URL.applicationSupportDirectory.appendingPathComponent("Sift/Models/openai_whisper-large-v3-v20240930_626MB")
+        let runtime = try await LocalWhisperRuntime(folder: folder)
         var signoff = ""
         try await LocalAudioFile.read(URL(fileURLWithPath: spokenThanks)) { samples, _ in
             signoff += try await runtime.decode(samples, language: "en", context: "").map(\.text).joined(separator: " ")

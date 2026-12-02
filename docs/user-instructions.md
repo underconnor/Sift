@@ -44,3 +44,16 @@ Demonstrate real local model inference, visible incremental text before stop, im
 - The user explicitly approved playing public test speech and verifying microphone/system capture now, after being told that surrounding speech or other app audio may be captured. Use an isolated temporary test library; do not use existing private recordings as fixtures.
 
 - The user confirmed completion of the macOS authentication requested for the isolated system-audio test. The implementation uses that audio-only grant.
+
+## 2026-12-03 — Detail pass after the recording core
+
+- Finish the original core requirements first; then apply this refinement pass. Keep the goal active for requirement cross-checks, independent critique, fixes and repeated QA.
+- Use GPT-6.2 Astra with fast settings for repetitive macro-style QA; keep deeper implementation and independent review separate.
+- The current UI direction is acceptable, but some controls/text feel small. Continue independent review of size, spacing, legibility and usability.
+- Replace awkward dropdown-heavy settings with clearer Codex-like choices, appropriate motion and readable live transcript transitions.
+- Add application language settings as well as transcription language controls.
+- Restore API provider/model setup and budget estimates to the current scope: preconfigured provider connections should need only the user's key, with model choices, cost warnings and usage visibility. Cross-device cloud sync remains deferred.
+- Give MCP its own settings section, and expose dedicated speaker-separation controls.
+- Add Cmd+K search and search-index creation/rebuild/management settings.
+- Continue improving recording/document management in the direction of Notion.
+- The user authorizes handling recurring microphone and other necessary app-use permission prompts through computer use. System authentication that requires the user cannot be invented or bypassed.

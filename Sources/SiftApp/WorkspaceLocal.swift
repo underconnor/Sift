@@ -11,6 +11,7 @@ extension WorkspaceModel {
     var recommendedLocalModel: LocalModelDescriptor? { preferences.recommendedModel(hardware: hardwareProfile) }
     var localModelStatus: String { localAI.status }
     var localCaptionStatus: String {
+        if startingRecording && !capture.isRecording { return "오디오 입력을 준비하고 있습니다." }
         if let captureInterruption { return captureInterruption }
         if recordingID != nil {
             if let failure = capture.pcmStreamError { return failure }

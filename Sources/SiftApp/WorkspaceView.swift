@@ -82,12 +82,12 @@ struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 7) {
                 Button(action: recordingAction) {
-                    Label(recordButtonTitle, systemImage: model.recordingID == nil ? "record.circle" : (model.recordingNeedsSave ? "arrow.clockwise" : "stop.circle.fill"))
+                    Label(model.recordingActionTitle, systemImage: model.recordingID == nil ? "record.circle" : (model.recordingNeedsSave ? "arrow.clockwise" : "stop.circle.fill"))
                         .labelStyle(SidebarLabelStyle()).font(.system(size: 13, weight: .medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 9).frame(height: 31).contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                    .disabled(model.startingRecording || model.stoppingRecording)
+                    .disabled(model.stoppingRecording)
                     .foregroundStyle(model.recordingID == nil ? Color.primary : .red)
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass").fontWeight(.medium).foregroundStyle(.secondary)
@@ -177,7 +177,7 @@ struct WorkspaceView: View {
                     .accessibilityLabel("전사 마무리 대기").help("전사 마무리 대기")
             }
             if model.recordingID == document.id {
-                Image(systemName: model.recordingNeedsSave ? "exclamationmark.circle" : "record.circle")
+                Image(systemName: model.recordingNeedsSave ? "exclamationmark.circle" : (model.startingRecording && !model.capture.isRecording ? "hourglass" : "record.circle"))
                     .accessibilityLabel(model.recordingStatus)
             } else if model.busyRecordings.contains(document.id) {
                 ProgressView().controlSize(.mini)
@@ -212,18 +212,11 @@ struct WorkspaceView: View {
             Image(systemName: "waveform").font(.system(size: 26, weight: .medium)).foregroundStyle(.secondary)
             Text(model.documents.isEmpty ? "녹음이 없습니다" : "녹음을 선택하세요").font(.title3.weight(.medium))
             if model.documents.isEmpty {
-                Button("녹음 시작", action: recordingAction).buttonStyle(.bordered)
-                    .disabled(model.startingRecording || model.stoppingRecording)
+                Button(model.startingRecording ? model.recordingActionTitle : "녹음 시작", action: recordingAction).buttonStyle(.bordered)
+                    .disabled(model.stoppingRecording)
                 Button("오디오 가져오기…") { model.importAudio() }.buttonStyle(.link)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(nsColor: .textBackgroundColor))
-    }
-
-    private var recordButtonTitle: String {
-        if model.recordingNeedsSave { return "저장 다시 시도" }
-        if model.startingRecording { return "녹음 준비 중…" }
-        if model.stoppingRecording { return "녹음 저장 중…" }
-        return model.recordingID == nil ? "새 녹음" : "녹음 중지"
     }
 
     private func select(_ id: UUID) {
@@ -236,7 +229,7 @@ struct WorkspaceView: View {
 
     private func recordingAction() {
         showTable = false
-        if model.recordingID == nil {
+        if model.recordingID == nil && !model.startingRecording {
             if let current = model.selection { lastTabs[current] = model.tab }
             Task { await model.startRecording(title: "") }
         } else {

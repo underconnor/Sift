@@ -70,28 +70,29 @@ actor LocalWhisperRuntime {
     }
 
     func decode(_ samples: [Float], language: String?, context: String) async throws -> [TranscriptSegment] {
-        var decoded = try await segments(samples, language: language, context: context, alignWords: false)
-        // A short extra segment after a full utterance can be a decoder completion.
-        // Reconsider it only when word alignment reproduces the entire preceding text.
-        if decoded.count >= 2, let tail = decoded.last {
-            let preceding = decoded[decoded.count - 2]
-            let duration = Float(samples.count) / 16_000
-            if preceding.end - preceding.start >= 3, tail.end - tail.start <= 0.85,
-               abs(tail.start - preceding.end) <= 0.12, duration - tail.end <= 1 {
-                if let aligned = try? await segments(samples, language: language, context: context, alignWords: true) {
-                    let prefix = decoded.dropLast().map(\.text).joined().filter { !$0.isWhitespace }
-                    let supported = aligned.map(\.text).joined().filter { !$0.isWhitespace }
-                    if supported == prefix, aligned.allSatisfy({ $0.words?.isEmpty == false }) {
-                        decoded.removeLast()
-                    }
-                }
-                try Task.checkCancellation()
-            }
+        let decoded = try await segments(samples, language: language, context: context, alignWords: false)
+        let checked = try await Self.checkShortTail(decoded, duration: Float(samples.count) / 16_000) {
+            try await self.segments(samples, language: language, context: context, alignWords: true)
         }
-        return decoded.map { segment in
+        return checked.map { segment in
             TranscriptSegment(start: Double(segment.start), end: Double(segment.end),
                               text: segment.text.trimmingCharacters(in: .whitespacesAndNewlines), origin: .final)
         }
+    }
+
+    /// Keep the original unless a second, word-aligned pass reproduces the entire prefix alone.
+    static func checkShortTail(_ decoded: [TranscriptionSegment], duration: Float,
+                               align: () async throws -> [TranscriptionSegment]) async throws -> [TranscriptionSegment] {
+        guard decoded.count >= 2, let tail = decoded.last else { return decoded }
+        let preceding = decoded[decoded.count - 2]
+        guard preceding.end - preceding.start >= 3, tail.end - tail.start <= 0.85,
+              abs(tail.start - preceding.end) <= 0.12, duration - tail.end <= 1 else { return decoded }
+        let aligned = try? await align()
+        try Task.checkCancellation()
+        guard let aligned, !aligned.isEmpty, aligned.allSatisfy({ $0.words?.isEmpty == false }) else { return decoded }
+        let prefix = decoded.dropLast().map(\.text).joined().filter { !$0.isWhitespace }
+        let supported = aligned.map(\.text).joined().filter { !$0.isWhitespace }
+        return supported == prefix ? Array(decoded.dropLast()) : decoded
     }
 
     func alignedFileSpan(_ samples: [Float], language: String?, context: String, offset: Double,
@@ -152,4 +153,3 @@ actor LocalWhisperRuntime {
         }
     }
 }
-

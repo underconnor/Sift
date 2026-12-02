@@ -107,12 +107,13 @@ protocol SystemTapHardware: AnyObject, Sendable {
 }
 
 final class SystemAudioTap: Sendable {
-    private let calls: TapHALCall
+    private let calls: AudioDeviceCall
     private let hardware: any SystemTapHardware
     private let startupTimeout: DispatchTimeInterval
 
     init(hardware: (any SystemTapHardware)? = nil, startupTimeout: DispatchTimeInterval = .seconds(15)) {
-        let calls = TapHALCall()
+        let calls = AudioDeviceCall(label: "Sift.capture.system-tap-control",
+                                    busyMessage: "이전 시스템 오디오 요청이 아직 macOS에서 응답하지 않았습니다. 잠시 후 다시 시도해 주세요.")
         self.calls = calls
         self.hardware = hardware ?? CoreAudioTapHardware(control: calls.queue)
         self.startupTimeout = startupTimeout
@@ -134,7 +135,7 @@ final class SystemAudioTap: Sendable {
 
     func stop() async -> String? {
         do {
-            try await calls.perform(timeout: .seconds(3), message: "macOS가 시스템 오디오 해제 요청에 응답하지 않았습니다.") { [hardware] _ in
+            try await calls.perform(timeout: .seconds(3), message: "macOS가 시스템 오디오 해제 요청에 응답하지 않았습니다.", cancellable: false) { [hardware] _ in
                 for attempt in 1...3 {
                     guard let error = hardware.tearDown() else { return }
                     if attempt == 3 { throw CaptureFailure(error) }

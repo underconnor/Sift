@@ -172,4 +172,3 @@ public actor LocalCaptionSession {
         return committed
     }
 }
-

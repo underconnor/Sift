@@ -320,13 +320,15 @@ struct RecordingDetailView: View {
     private var recordingBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Circle().fill(model.recordingNeedsSave ? Color.orange : .red).frame(width: 7, height: 7)
+                Circle().fill(model.recordingNeedsSave ? Color.orange : (model.capture.isRecording ? .red : .secondary)).frame(width: 7, height: 7)
                 Text(model.recordingStatus).font(.callout.weight(.medium))
                 Text(durationLabel(model.capture.elapsed)).monospacedDigit().font(.callout)
                 Spacer()
                 LevelMeter(level: model.capture.level).frame(width: 90, height: 20).accessibilityLabel("입력 음량")
                 Button { openWindow(id: "live-captions") } label: { Image(systemName: "captions.bubble") }.buttonStyle(.plain).help("작은 실시간 자막 창").accessibilityLabel("실시간 자막 창 열기")
-                Button { Task { await model.stopRecording() } } label: { Label(model.recordingNeedsSave ? "저장 다시 시도" : (model.stoppingRecording ? "저장 중…" : "중지"), systemImage: model.recordingNeedsSave ? "arrow.clockwise" : "stop.fill") }.controlSize(.small).disabled(model.stoppingRecording || model.startingRecording)
+                Button { Task { await model.stopRecording() } } label: {
+                    Label(model.recordingActionTitle, systemImage: model.recordingNeedsSave ? "arrow.clockwise" : "stop.fill")
+                }.controlSize(.small).disabled(model.stoppingRecording)
             }
             Text(model.recordingNeedsSave ? "녹음은 멈췄습니다. 저장 공간과 접근 권한을 확인한 뒤 다시 저장해 주세요." : (model.capture.errorMessage ?? model.localCaptionStatus))
                 .font(.caption).foregroundStyle(model.capture.errorMessage == nil ? Color.secondary : .orange)

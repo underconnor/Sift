@@ -320,8 +320,15 @@ final class CaptureTests: XCTestCase {
             try await controller.start(directory: directory, source: .microphone, language: "en", liveCaptions: false)
         }
         await fulfillment(of: [prompted], timeout: 4)
-        Task { @MainActor in reply?.resume() }
-        let retained = try await controller.stop()
+        let cancelled = expectation(description: "Stop returns while the OS decision is pending")
+        let stop = Task {
+            let retained = try await controller.stop()
+            cancelled.fulfill()
+            return retained
+        }
+        await fulfillment(of: [cancelled], timeout: 1)
+        reply?.resume()
+        let retained = try await stop.value
         XCTAssertTrue(retained.isEmpty)
         do { try await start.value; XCTFail("Cancelled startup must fail.") }
         catch { XCTAssertTrue(error is CancellationError) }

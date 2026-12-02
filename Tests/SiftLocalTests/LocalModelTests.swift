@@ -78,7 +78,11 @@ final class LocalModelTests: XCTestCase {
         for dir in [stale, legacy, unrelated, outside] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
         let safe = outside.appendingPathComponent("must-survive")
         try Data([1, 2]).write(to: safe)
-        try fm.createSymbolicLink(at: stale.appendingPathComponent("nested-link"), withDestinationURL: outside)
+        let compiled = stale.appendingPathComponent("model.mlmodelc/weights")
+        try fm.createDirectory(at: compiled, withIntermediateDirectories: true)
+        try Data([4, 5]).write(to: compiled.appendingPathComponent("weight.bin"))
+        try fm.createSymbolicLink(at: compiled.appendingPathComponent("nested-link"), withDestinationURL: outside)
+        try fm.linkItem(at: safe, to: compiled.appendingPathComponent("shared-inode"))
         let directLink = root.appendingPathComponent(".sift-asr-partial-" + UUID().uuidString)
         try fm.createSymbolicLink(at: directLink, withDestinationURL: outside)
         let regular = root.appendingPathComponent(".sift-asr-partial-" + UUID().uuidString)
@@ -86,6 +90,7 @@ final class LocalModelTests: XCTestCase {
         let store = LocalModelStore(directory: root)
         XCTAssertFalse(fm.fileExists(atPath: stale.path))
         for url in [safe, directLink, legacy, unrelated, regular] { XCTAssertTrue(fm.fileExists(atPath: url.path)) }
+        XCTAssertEqual(try Data(contentsOf: safe), Data([1, 2]))
 
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [PendingModelRequest.self]
