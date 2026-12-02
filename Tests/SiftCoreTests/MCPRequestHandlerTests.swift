@@ -28,6 +28,19 @@ final class MCPRequestHandlerTests: StoreFixture {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(content.utf8)) as? Object)
     }
 
+    func testPendingLocalTranscriptIsDisclosedToReaders() throws {
+        var doc = RecordingDocument(title: "Saved audio", segments: [.init(start: 0, end: 2, text: "Live text", origin: .live)], pendingLocalFinalizationFrom: 2)
+        doc.recordLocalFinalizationIssue(.emptyTail)
+        try store.save(doc)
+        let args = ["recording_id": doc.id.uuidString]
+        XCTAssertEqual(try tool("get_recording", args)["pendingLocalFinalizationFrom"] as? Double, 2)
+        XCTAssertEqual(try tool("get_transcript", args)["incomplete"] as? Bool, true)
+        XCTAssertEqual((try tool("get_transcript", args)["localFinalizationIssue"] as? Object)?["kind"] as? String, "emptyTail")
+        try store.update(id: doc.id) { $0.pendingLocalFinalizationFrom = nil }
+        XCTAssertEqual(try tool("get_transcript", args)["incomplete"] as? Bool, false)
+        XCTAssertNil(try tool("get_transcript", args)["localFinalizationIssue"])
+    }
+
     func testNegotiatesBothVersionsListsOnlyReadToolsAndSuppressesNotificationReplies() throws {
         for (requested, expected) in [("2024-11-05", "2024-11-05"), ("2025-03-26", "2025-03-26"), ("unknown", "2025-03-26")] {
             let initialize = try result("initialize", ["protocolVersion": requested, "capabilities": [:], "clientInfo": ["name": "test", "version": "1"]])

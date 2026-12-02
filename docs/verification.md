@@ -1,4 +1,6 @@
-# Verification record
+# Historical verification record
+
+For the current local-first implementation, see [local verification](local-verification.md). The text below describes the earlier cloud-oriented 0.1 snapshot and its evidence.
 
 On December 2, 2026, a locally built Sift development app launched on macOS 27.2.1. Native-window inspection used a temporary recording library with generated audio and synthetic transcripts. Sift is a standalone Swift package with five production targets and no external package dependencies. Its fixtures use no Vibe source or private recordings. The package targets macOS 14 and uses local ad-hoc signing by default. The [requirements checklist](../TODO.md) tracks installation, publication and checks that need real input or a provider account.
 

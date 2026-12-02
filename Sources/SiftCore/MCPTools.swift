@@ -62,6 +62,10 @@ extension MCPRequestHandler {
                               "duration": document.duration, "isFavorite": document.isFavorite,
                               "tags": document.tags.prefix(16).map { brief($0, 96) }, "tagCount": document.tags.count]
         result["categoryID"] = document.categoryID?.uuidString
+        result["pendingLocalFinalizationFrom"] = document.pendingLocalFinalizationFrom
+        if let issue = document.localFinalizationIssue {
+            result["localFinalizationIssue"] = ["kind": issue.kind.rawValue, "message": brief(issue.message, 384)]
+        }
         return result
     }
 
@@ -132,7 +136,13 @@ extension MCPRequestHandler {
             index += 1
             offset = 0
         }
-        var result: Object = ["segments": entries, "view": view, "segmentCount": segments.count]
+        var result: Object = ["segments": entries, "view": view, "segmentCount": segments.count,
+                              "incomplete": doc.status == .recording || doc.pendingLocalFinalizationFrom != nil]
+        result["pendingLocalFinalizationFrom"] = doc.pendingLocalFinalizationFrom
+        if let issue = doc.localFinalizationIssue {
+            result["localFinalizationIssue"] = ["kind": issue.kind.rawValue, "message": Self.brief(issue.message, 384)]
+        }
+        if !doc.transcriptionWarnings.isEmpty { result["warnings"] = doc.transcriptionWarnings.prefix(8).map { Self.brief($0, 384) } }
         if index < segments.count { result["nextCursor"] = "\(index).\(offset)" }
         return result
     }

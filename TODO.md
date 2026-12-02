@@ -2,6 +2,22 @@
 
 Checked items state what was built and how it was checked. Open items require additional evidence on a Mac, in a client, or against the provider. The [verification record](docs/verification.md) describes the fixtures, hands-on checks and remaining limits.
 
+## Local-first milestone (current)
+
+- [x] Replace the unavailable Korean Apple Speech dependency with downloadable WhisperKit models and actual Korean/English offline inference.
+- [x] Start capture directly, stream both input tracks with disk-backed backpressure, and finish pending text at stop.
+- [x] Add persisted language, quality, hardware recommendation and manual-model settings.
+- [x] Implement one recording sidebar and one document pane with a separate settings sidebar.
+- [x] Add on-demand local summary/title, opt-in automatic summary, summary provenance and user-title protection.
+- [x] Add optional local anonymous speaker analysis after recording with an isolated helper process.
+- [x] Keep reference-assisted retranscription separate for review; retain originals and user edits.
+- [ ] Complete final native UI checks and two independent Claude review dispositions.
+- [ ] Package, install and publish this local-first revision after builders hand off.
+- [ ] Measure broad human-speech quality, sustained recording energy and device transitions.
+- [ ] Deferred by user: cloud provider expansion, API budget/usage controls and cross-device cloud sync.
+
+The older checklist below records the original preview's evidence. [Current local verification](docs/local-verification.md) replaces its Apple Speech-only limitation.
+
 ## macOS app and recording library
 
 - [x] Package and launch a standalone SwiftUI development app named Sift. The app, capture, transcription, storage and read-only MCP transport have separate targets.
@@ -18,7 +34,7 @@ Checked items state what was built and how it was checked. Open items require ad
 - [x] Implement permission and interruption reporting. Test cancellation during authorization, retained partial audio and startup recovery without prompting for access to a real device.
 - [x] Implement speaker timestamps, playback, track selection, a seekable timeline and ten-second skips. Select a four-second timestamp in the running app and observe playback from that position.
 - [ ] Record and play back real microphone, system and mixed inputs. Check grant, deny, revocation, device changes, drift and recovery after a sustained session.
-- [ ] Verify on-device Korean and English Speech assets and search while a real recording continues. Confirm usable latency and caption behavior on the target Mac.
+- [x] Replace unavailable Korean Speech assets with verified local model inference. Real GUI/live-input validation is tracked in the current milestone.
 - [ ] Measure energy during representative recording sessions with captions enabled and disabled. Idle process samples alone do not measure recording power.
 
 ## Transcription, references and privacy

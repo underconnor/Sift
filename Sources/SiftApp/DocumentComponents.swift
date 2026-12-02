@@ -28,7 +28,10 @@ final class DocumentTextWriter {
         guard let draft = pending[id] else { return }
         guard model.restoreDocumentForRetry(id: id) else { return }
         let saved = model.patch(id: id) { doc in
-            if let title = draft.title { doc.title = title }
+            if let title = draft.title {
+                doc.title = title
+                doc.titleEditedByUser = true
+            }
             if let notes = draft.notes { doc.notes = notes }
             if let tags = draft.tags {
                 doc.tags = tags.components(separatedBy: ",").map {
@@ -51,6 +54,12 @@ final class DocumentTextWriter {
     }
 }
 
+enum SiftTypography {
+    static let sidebar = Font.system(size: 13)
+    static let body = Font.system(size: 14)
+    static let title = Font.system(size: 23, weight: .semibold)
+}
+
 extension View {
     func documentColumn() -> some View {
         frame(maxWidth: 740, alignment: .leading)
@@ -59,9 +68,19 @@ extension View {
     }
 }
 
+struct SidebarLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.icon.font(.system(size: 14, weight: .semibold)).frame(width: 17)
+            configuration.title
+        }
+    }
+}
+
 struct DocumentNavigation: View {
     @Binding var selection: DocumentTab
     let searching: Bool
+    let showsContext: Bool
     let toggleSearch: () -> Void
 
     var body: some View {
@@ -73,7 +92,7 @@ struct DocumentNavigation: View {
             Spacer(minLength: 0)
             if selection == .transcript {
                 Button(action: toggleSearch) {
-                    Image(systemName: "magnifyingglass")
+                    Image(systemName: "magnifyingglass").fontWeight(.semibold)
                         .frame(width: 28, height: 28)
                         .background(searching ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: Circle())
                 }
@@ -89,14 +108,14 @@ struct DocumentNavigation: View {
     }
 
     private var tabs: some View {
-        HStack(spacing: 18) {
-            ForEach(DocumentTab.allCases, id: \.self) { tab in
+        HStack(spacing: 16) {
+            ForEach(DocumentTab.allCases.filter { $0 != .context || showsContext || selection == .context }, id: \.self) { tab in
                 Button { selection = tab } label: {
                     Text(tab.rawValue)
                         .font(.body.weight(selection == tab ? .semibold : .regular))
                         .foregroundStyle(selection == tab ? .primary : .secondary)
                         .fixedSize()
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 9)
                         .contentShape(Rectangle())
                         .overlay(alignment: .bottom) {
                             if selection == tab { Capsule().fill(.primary).frame(height: 2) }
@@ -114,6 +133,7 @@ struct DocumentNavigation: View {
 struct TranscriptPassage: View {
     let segment: TranscriptSegment
     let query: String
+    let isRecording: Bool
     let isPlaying: Bool
     let canPlay: Bool
     let canEdit: Bool
@@ -126,7 +146,6 @@ struct TranscriptPassage: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 if let speaker = segment.visibleSpeaker {
-                    Circle().fill(speakerColor(segment.speakerID)).frame(width: 6, height: 6).accessibilityHidden(true)
                     Text(speaker).font(.callout.weight(.semibold))
                         .lineLimit(1).truncationMode(.middle)
                         .contextMenu { if segment.speakerID != nil { renameButton } }
@@ -136,26 +155,26 @@ struct TranscriptPassage: View {
                     .buttonStyle(.plain).disabled(!canPlay)
                     .accessibilityLabel("\(durationLabel(segment.start))부터 재생")
                     .help("이 시점부터 재생")
-                if !segment.isFinal { Text("인식 중").font(.caption).foregroundStyle(.secondary) }
+                if !segment.isFinal { Text(isRecording ? "인식 중" : "실시간 자막 · 미확정").font(.caption).foregroundStyle(.secondary) }
                 else if segment.origin == .edited { Text("수정됨").font(.caption).foregroundStyle(.secondary) }
                 else if segment.origin == .live { Text("실시간 자막").font(.caption).foregroundStyle(.secondary) }
-                else { Text("최종 전사").font(.caption).foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
                 Menu {
                     editButton
                     if segment.speakerID != nil { renameButton }
                     if let inspect { Button("원래 발화 보기…", systemImage: "clock.arrow.circlepath", action: inspect) }
-                } label: { Image(systemName: "ellipsis").frame(width: 26, height: 22) }
+                } label: { Image(systemName: "ellipsis").fontWeight(.semibold).frame(width: 26, height: 22) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .foregroundStyle(.secondary).accessibilityLabel("\(durationLabel(segment.start)) 발화 작업")
                 .help("발화 작업")
             }
             Text(highlightedText)
-                .font(.system(size: 15)).lineSpacing(5)
+                .font(SiftTypography.body).lineSpacing(4)
                 .textSelection(.enabled)
                 .foregroundStyle(segment.isFinal ? .primary : .secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .contextMenu { editButton }
+                .help(segment.origin == .edited ? "수정한 전사" : (segment.origin == .live ? "실시간 자막" : "최종 전사"))
         }
         .overlay(alignment: .leading) {
             if isPlaying {
@@ -190,6 +209,8 @@ struct TranscriptPassage: View {
 extension TranscriptSegment {
     var visibleSpeaker: String? {
         let trimmed = speakerName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let speakerID, speakerID.hasPrefix("local-"), let suffix = speakerID.split(separator: "-").last,
+           trimmed == "화자 \(suffix)" { return "추정 화자 \(suffix)" }
         return (trimmed?.isEmpty == false ? trimmed : speakerID)
     }
 }

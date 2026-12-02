@@ -7,6 +7,7 @@ struct CaptureResult {
     let assets: [AudioAsset]
     let error: String?
     let segments: [TranscriptSegment]
+    let pcmError: String?
 }
 
 /// SCStream calls the output on queue. The AVAudioEngine tap copies before queuing its short-lived buffer.
@@ -27,12 +28,16 @@ final class CaptureAudioIO: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var peak: Float = 0
     private let onLevel: (Float) -> Void
     private let onFailure: (String) -> Void
+    private let pcmFeed: LocalPCMFeed?
 
-    init(directory: URL, source: AudioSource, onLevel: @escaping (Float) -> Void, onFailure: @escaping (String) -> Void) {
+    init(directory: URL, source: AudioSource, onLevel: @escaping (Float) -> Void, onFailure: @escaping (String) -> Void,
+         onPCMChunk: LocalPCMFeed.Handler? = nil, onPCMError: @escaping @Sendable (String) -> Void = { _ in },
+         onPCMLag: @escaping @MainActor @Sendable (Bool) -> Void = { _ in }) {
         self.directory = directory
         self.source = source
         self.onLevel = onLevel
         self.onFailure = onFailure
+        pcmFeed = onPCMChunk.map { LocalPCMFeed(handler: $0, warn: onPCMError, lagChanged: onPCMLag) }
         microphone = AlignedTrack(directory: directory, source: .microphone)
         system = AlignedTrack(directory: directory, source: .system)
     }
@@ -70,12 +75,18 @@ final class CaptureAudioIO: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .audio, epoch != nil, !ended, failure == nil, sample.isValid, sample.dataReadiness == .ready,
+        guard type == .audio else { return }
+        acceptSystem(sample, clock: stream.synchronizationClock)
+    }
+
+    /// ScreenCaptureKit delivers samples on queue; its optional media clock is converted to the host clock.
+    func acceptSystem(_ sample: CMSampleBuffer, clock: CMClock?) {
+        guard epoch != nil, !ended, failure == nil, sample.isValid, sample.dataReadiness == .ready,
               sample.numSamples > 0 else { return }
         do {
             let buffer = try Self.pcm(from: sample)
             var time = sample.presentationTimeStamp
-            if let clock = stream.synchronizationClock {
+            if let clock {
                 time = CMSyncConvertTime(time, from: clock, to: CMClockGetHostTimeClock())
             }
             let host = time.isNumeric ? time.seconds : Self.hostTime - buffer.durationSeconds
@@ -105,7 +116,14 @@ final class CaptureAudioIO: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     func setCutoff(_ host: Double) { queue.async { self.cutoff = host } }
 
-    private func consume(_ buffer: AVAudioPCMBuffer, host: Double, input: AudioSource) {
+    func discardPendingPCM() { pcmFeed?.stopDelivery() }
+
+    /// The tap receiver submits this on queue, returning its buffer to the pool after the write.
+    func acceptTap(_ buffer: AVAudioPCMBuffer, host: Double) {
+        consume(buffer, host: host, input: .system, pooled: true)
+    }
+
+    private func consume(_ buffer: AVAudioPCMBuffer, host: Double, input: AudioSource, pooled: Bool = false) {
         guard let epoch, !ended, failure == nil else { return }
         let time = host - epoch
         guard time.isFinite, time + buffer.durationSeconds > 0 else { return }
@@ -126,8 +144,11 @@ final class CaptureAudioIO: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             guard firstFrame < Int(buffer.frameLength) else { return }
             let chunk = firstFrame > 0 ? try buffer.copied(from: firstFrame) : buffer
             try track.append(chunk, at: max(0, time))
-            if input == source || (input == .microphone && source == .mixed) {
-                captions?.append(chunk, at: max(0, time))
+            if let pcmFeed, let progress = track.pcmProgress { pcmFeed.offer(progress) }
+            if let captions, input == source || (input == .microphone && source == .mixed) {
+                // Apple Speech may retain the buffer across a recognizer rotation.
+                let speech = pooled && chunk === buffer ? try chunk.copied() : chunk
+                captions.append(speech, at: max(0, time))
             }
             if let values = chunk.floatChannelData?[0] {
                 var rms: Float = 0
@@ -149,8 +170,9 @@ final class CaptureAudioIO: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 
     /// Establish a cutoff before asynchronously shutting down devices; already queued audio drains first.
-    func seal(at host: Double) async -> CaptureResult {
-        await withCheckedContinuation { continuation in
+    func seal(at host: Double, discardPendingPCM: Bool = false) async -> CaptureResult {
+        if discardPendingPCM { self.discardPendingPCM() }
+        return await withCheckedContinuation { continuation in
             queue.async {
                 self.ended = true
                 let end = self.epoch.map { max(0, host - $0) }
@@ -160,11 +182,20 @@ final class CaptureAudioIO: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                         do { try track.pad(to: end) }
                         catch { self.failure = self.failure ?? error.localizedDescription }
                     }
+                    if let pcmFeed = self.pcmFeed, let progress = track.pcmProgress { pcmFeed.offer(progress) }
                     if let asset = track.close() { assets.append(asset) }
                 }
                 let complete = {
-                    continuation.resume(returning: CaptureResult(assets: assets, error: self.failure,
-                                                                 segments: self.captions?.segments ?? []))
+                    // Snapshot the audio queue's state before an off-queue PCM completion can run.
+                    let retained = assets
+                    let captureError = self.failure
+                    let segments = self.captions?.segments ?? []
+                    let resume = { (pcmError: String?) in
+                        continuation.resume(returning: CaptureResult(assets: retained, error: captureError,
+                                                                     segments: segments, pcmError: pcmError))
+                    }
+                    if let feed = self.pcmFeed { feed.finish(resume) }
+                    else { resume(nil) }
                 }
                 if let captions = self.captions { captions.finish(complete) }
                 else { complete() }

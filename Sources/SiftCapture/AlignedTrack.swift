@@ -55,6 +55,13 @@ final class AlignedTrack {
         self.source = source
     }
 
+    var pcmProgress: PCMTrackProgress? {
+        guard let file, framesWritten > 0 else { return nil }
+        let format = file.processingFormat
+        return PCMTrackProgress(source: source, url: file.url, frames: framesWritten, rate: format.sampleRate,
+                                channels: Int(format.channelCount))
+    }
+
     func append(_ buffer: AVAudioPCMBuffer, at seconds: Double) throws {
         guard !closed, buffer.frameLength > 0 else { return }
         let rate = buffer.format.sampleRate
@@ -146,6 +153,7 @@ final class AlignedTrack {
 /// Makes a local, provider-compatible AAC file. Each input already carries its session offset.
 public enum CaptureAudioExporter {
     public static func export(tracks: [URL], to output: URL) async throws {
+        try Task.checkCancellation()
         guard !tracks.isEmpty, !FileManager.default.fileExists(atPath: output.path) else {
             throw CaptureFailure("Mix export needs audio input and a new output file.")
         }
@@ -153,6 +161,7 @@ public enum CaptureAudioExporter {
         let mix = AVMutableAudioMix()
         var parameters = [AVAudioMixInputParameters]()
         for url in tracks {
+            try Task.checkCancellation()
             let asset = AVURLAsset(url: url)
             guard let input = try await asset.loadTracks(withMediaType: .audio).first,
                   let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -171,17 +180,53 @@ public enum CaptureAudioExporter {
         let temporary = output.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: temporary) }
         exporter.audioMix = mix
+        try Task.checkCancellation()
         if #available(macOS 15.0, *) {
             try await exporter.export(to: temporary, as: .m4a)
         } else {
             exporter.outputURL = temporary
             exporter.outputFileType = .m4a
-            await exporter.export()
-            guard exporter.status == .completed else {
-                throw exporter.error ?? CaptureFailure("The recording mix could not be exported.")
-            }
+            try await LegacyAACExport(exporter).run()
         }
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+        try Task.checkCancellation()
         try FileManager.default.moveItem(at: temporary, to: output)
+    }
+}
+
+/// After initial configuration, every access to the macOS 14 exporter is confined to queue.
+/// Cancellation can arrive before start, while exporting, or after the completion callback.
+@available(macOS, introduced: 14.0, obsoleted: 15.0)
+private final class LegacyAACExport: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "Sift.capture.legacy-export")
+    private let exporter: AVAssetExportSession
+    private var cancelled = false
+
+    init(_ exporter: AVAssetExportSession) { self.exporter = exporter }
+
+    func run() async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                queue.async {
+                    guard !self.cancelled else { done.resume(throwing: CancellationError()); return }
+                    self.exporter.exportAsynchronously {
+                        self.queue.async {
+                            if self.cancelled || self.exporter.status == .cancelled {
+                                done.resume(throwing: CancellationError())
+                            } else if self.exporter.status == .completed {
+                                done.resume()
+                            } else {
+                                done.resume(throwing: self.exporter.error ?? CaptureFailure("The recording mix could not be exported."))
+                            }
+                        }
+                    }
+                }
+            }
+        } onCancel: {
+            self.queue.async {
+                self.cancelled = true
+                self.exporter.cancelExport()
+            }
+        }
     }
 }

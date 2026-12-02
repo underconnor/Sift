@@ -13,52 +13,79 @@ public final class CaptureController: ObservableObject {
     @Published public private(set) var errorMessage: String?
     @Published public private(set) var captionStatus = "실시간 자막 꺼짐"
     @Published public private(set) var retainedAssets: [AudioAsset] = []
+    @Published public private(set) var pcmStreamError: String?
+    @Published public private(set) var pcmStreamLagging = false
+    /// Set before each start. Chunks arrive on a serial background queue; return promptly.
+    public var onPCMChunk: (@Sendable (CapturedAudioChunk) -> Void)?
 
     private var io: CaptureAudioIO?
     private var generation = UUID()
     private var startup: Task<Void, Error>?
     private var finishing: Task<[AudioAsset], Error>?
+    private var mixing: Task<Void, Error>?
+    private var skipsMix = false
     private var stopFailure: String?
     private var engine: AVAudioEngine?
     private var engineObserver: NSObjectProtocol?
+    private var systemTap: SystemAudioTap?
+    private var usesSystemTap = false
     private var stream: SCStream?
     private var streamStarted = false
     private var timer: Timer?
     private var epoch: Double?
     private let microphoneAccess: () async throws -> Void
 
-    public init() { microphoneAccess = Self.requireMicrophone }
+    private let makeSystemTap: () -> SystemAudioTap
 
-    init(microphoneAccess: @escaping () async throws -> Void) { self.microphoneAccess = microphoneAccess }
+    public init() {
+        microphoneAccess = Self.requireMicrophone
+        makeSystemTap = { SystemAudioTap() }
+    }
+
+    init(microphoneAccess: @escaping () async throws -> Void, makeSystemTap: @escaping () -> SystemAudioTap = { SystemAudioTap() }) {
+        self.microphoneAccess = microphoneAccess
+        self.makeSystemTap = makeSystemTap
+    }
 
     public func start(directory: URL, source: AudioSource, language: String, liveCaptions: Bool) async throws {
         guard startup == nil, io == nil, finishing == nil else {
             throw CaptureFailure("다른 녹음을 시작하거나 저장하는 중입니다.")
         }
-        let task = Task { try await prepare(directory: directory, source: source, language: language, liveCaptions: liveCaptions) }
+        let handler = onPCMChunk
+        onPCMChunk = nil
+        let task = Task {
+            try await prepare(directory: directory, source: source, language: language, liveCaptions: liveCaptions, handler: handler)
+        }
         startup = task
         defer { startup = nil }
         try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
-    private func prepare(directory: URL, source: AudioSource, language: String, liveCaptions: Bool) async throws {
+    private func prepare(directory: URL, source: AudioSource, language: String, liveCaptions: Bool,
+                         handler: LocalPCMFeed.Handler?) async throws {
         generation = UUID()
         let token = generation
         elapsed = 0
         level = 0
         segments = []
         errorMessage = nil
+        pcmStreamError = nil
+        pcmStreamLagging = false
         retainedAssets = []
         stopFailure = nil
         captionStatus = "실시간 자막 꺼짐"
+        usesSystemTap = source == .system || source == .mixed
+        if usesSystemTap, let cleanupError = await releaseSystemTap() {
+            errorMessage = cleanupError
+            throw CaptureFailure(cleanupError)
+        }
+        var preparingIO: CaptureAudioIO?
         do {
             try Task.checkCancellation()
             guard source != .imported else { throw CaptureFailure("가져온 파일은 실시간 녹음 입력으로 사용할 수 없습니다.") }
             let wantsMic = source == .microphone || source == .mixed
             let wantsSystem = source == .system || source == .mixed
             if wantsMic { try await microphoneAccess() }
-            try Task.checkCancellation()
-            let display = wantsSystem ? try await Self.systemDisplay() : nil
             try Task.checkCancellation()
             let recognizer = liveCaptions ? await localRecognizer(language: language, source: source) : nil
             try Task.checkCancellation()
@@ -75,8 +102,12 @@ public final class CaptureController: ObservableObject {
                     self.errorMessage = message
                     if self.isRecording { Task { _ = try? await self.stop() } }
                 }
+            }, onPCMChunk: handler, onPCMError: { [weak self] message in
+                DispatchQueue.main.async { if self?.generation == token { self?.pcmStreamError = message } }
+            }, onPCMLag: { [weak self] lagging in
+                if self?.generation == token { self?.pcmStreamLagging = lagging }
             })
-            io = pipeline
+            preparingIO = pipeline
             if let recognizer {
                 let activeCaptionStatus = captionStatus
                 pipeline.installCaptions(LocalCaptions(queue: pipeline.queue, makeWindow: { callback in
@@ -92,54 +123,71 @@ public final class CaptureController: ObservableObject {
                     DispatchQueue.main.async { if self?.generation == token { self?.captionStatus = message } }
                 }))
             }
-            if let display {
-                let configuration = SCStreamConfiguration()
-                configuration.width = 2
-                configuration.height = 2
-                configuration.minimumFrameInterval = CMTime(value: 1, timescale: 1)
-                configuration.queueDepth = 3
-                configuration.showsCursor = false
-                configuration.capturesAudio = true
-                configuration.excludesCurrentProcessAudio = true
-                configuration.sampleRate = 48_000
-                configuration.channelCount = 2
-                let filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
-                let stream = SCStream(filter: filter, configuration: configuration, delegate: pipeline)
-                self.stream = stream
-                try stream.addStreamOutput(pipeline, type: .audio, sampleHandlerQueue: pipeline.queue)
-                try await stream.startCapture()
-                streamStarted = true
-            }
+            if wantsSystem { try await startSystemAudio(pipeline) }
             try Task.checkCancellation()
             if wantsMic { try startMicrophone(pipeline) }
             try Task.checkCancellation()
-            let startTime = try pipeline.arm()
-            epoch = startTime
-            isRecording = true
-            let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, self.isRecording, self.generation == token else { return }
-                    self.elapsed = max(0, CaptureAudioIO.hostTime - startTime)
-                }
-            }
-            timer.tolerance = 0.05
-            RunLoop.main.add(timer, forMode: .common)
-            self.timer = timer
+            _ = try arm(pipeline)
         } catch {
-            _ = await haltInputs()
-            if let io {
+            let cleanupError = await haltInputs(preparingIO)
+            if let io = preparingIO {
                 let result = await io.seal(at: CaptureAudioIO.hostTime)
                 generation = UUID()
                 retainedAssets = result.assets
                 segments = result.segments
+                pcmStreamError = result.pcmError
+                pcmStreamLagging = false
             }
             io = nil
+            if let cleanupError {
+                let message = [error.localizedDescription, cleanupError].joined(separator: "\n")
+                errorMessage = message
+                if error is CancellationError { throw error }
+                throw CaptureFailure(message)
+            }
             if !(error is CancellationError) { errorMessage = error.localizedDescription }
             throw error
         }
     }
 
-    public func stop() async throws -> [AudioAsset] {
+    /// Begin the shared clock after the selected input producers are ready.
+    func arm(_ pipeline: CaptureAudioIO) throws -> Double {
+        let startTime = try pipeline.arm()
+        let token = generation
+        skipsMix = false
+        io = pipeline
+        usesSystemTap = pipeline.source == .system || pipeline.source == .mixed
+        epoch = startTime
+        isRecording = true
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isRecording, self.generation == token else { return }
+                self.elapsed = max(0, CaptureAudioIO.hostTime - startTime)
+            }
+        }
+        timer.tolerance = 0.05
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        return startTime
+    }
+
+    /// Fast stop returns the closed originals, skipping unread preview frames and AAC export.
+    /// Invalidate the consumer's recording token first since an admitted callback can still return.
+    public func stop(discardPendingPCM: Bool = false) async throws -> [AudioAsset] {
+        if discardPendingPCM {
+            io?.discardPendingPCM()
+            skipsMix = true
+            if let mixing {
+                // Originals and device shutdown have already been verified. A concurrent legacy
+                // exporter owns its temporary file and can unwind without delaying a new recording.
+                mixing.cancel()
+                self.mixing = nil
+                io = nil
+                epoch = nil
+                finishing = nil
+                return retainedAssets
+            }
+        }
         if let finishing { return try await finishing.value }
         if let startup {
             startup.cancel()
@@ -148,6 +196,10 @@ public final class CaptureController: ObservableObject {
             if let finishing { return try await finishing.value }
         }
         guard let io else {
+            if usesSystemTap, let cleanupError = await releaseSystemTap() {
+                errorMessage = cleanupError
+                throw CaptureFailure(cleanupError)
+            }
             if let stopFailure { throw CaptureFailure(stopFailure) }
             return retainedAssets
         }
@@ -159,31 +211,46 @@ public final class CaptureController: ObservableObject {
         level = 0
         io.setCutoff(cutoff)
         let task = Task { @MainActor in
-            defer { self.io = nil; self.epoch = nil; self.finishing = nil }
-            let shutdownError = await self.haltInputs()
-            let result = await io.seal(at: cutoff)
+            defer {
+                if self.io === io {
+                    self.mixing = nil
+                    self.io = nil
+                    self.epoch = nil
+                    self.finishing = nil
+                }
+            }
+            let shutdownError = await self.haltInputs(io)
+            let result = await io.seal(at: cutoff, discardPendingPCM: discardPendingPCM)
             self.generation = UUID()
             self.segments = result.segments
+            self.pcmStreamError = result.pcmError
+            self.pcmStreamLagging = false
             let originals = result.assets
             self.retainedAssets = originals
             do {
                 let expected = io.source == .mixed ? 2 : 1
-                var assets = originals
-                if originals.count == 2, io.source == .mixed {
-                    let urls = originals.map { io.directory.appendingPathComponent($0.relativePath) }
-                    let output = AlignedTrack.availableURL(directory: io.directory, name: "mixed", ext: "m4a")
-                    try await CaptureAudioExporter.export(tracks: urls, to: output)
-                    let mix = AudioAsset(relativePath: output.lastPathComponent, source: .mixed,
-                                         duration: originals.map(\.duration).max() ?? 0)
-                    assets.insert(mix, at: 0)
-                    self.retainedAssets = assets
-                }
-                if let failure = result.error ?? shutdownError { throw CaptureFailure(failure) }
+                let failures = [result.error, shutdownError].compactMap { $0 }
+                if !failures.isEmpty { throw CaptureFailure(failures.joined(separator: "\n")) }
                 guard originals.count == expected else {
                     throw CaptureFailure("선택한 입력에서 오디오 샘플을 받지 못했습니다. 입력 장치, 재생 상태와 녹음 권한을 확인해 주세요.")
                 }
-                return assets
+                guard io.source == .mixed, !self.skipsMix else { return originals }
+                let urls = originals.map { io.directory.appendingPathComponent($0.relativePath) }
+                let output = AlignedTrack.availableURL(directory: io.directory, name: "mixed", ext: "m4a")
+                let mixTask = Task { try await CaptureAudioExporter.export(tracks: urls, to: output) }
+                self.mixing = mixTask
+                try await mixTask.value
+                guard self.io === io else {
+                    // Export finished just before a fast caller detached this session.
+                    try? FileManager.default.removeItem(at: output)
+                    return originals
+                }
+                let mix = AudioAsset(relativePath: output.lastPathComponent, source: .mixed,
+                                     duration: originals.map(\.duration).max() ?? 0)
+                self.retainedAssets = [mix] + originals
+                return self.retainedAssets
             } catch {
+                if self.io !== io { return originals }
                 self.errorMessage = error.localizedDescription
                 self.stopFailure = error.localizedDescription
                 throw error
@@ -211,23 +278,59 @@ public final class CaptureController: ObservableObject {
         }
     }
 
-    private func haltInputs() async -> String? {
+    private func startSystemAudio(_ pipeline: CaptureAudioIO) async throws {
+        if #available(macOS 14.4, *) {
+            let tap = makeSystemTap()
+            systemTap = tap
+            try await tap.start(pipeline)
+            return
+        }
+        let display = try await Self.systemDisplay()
+        try Task.checkCancellation()
+        let configuration = SCStreamConfiguration()
+        configuration.width = 2
+        configuration.height = 2
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+        configuration.queueDepth = 3
+        configuration.showsCursor = false
+        configuration.capturesAudio = true
+        configuration.excludesCurrentProcessAudio = true
+        configuration.sampleRate = 48_000
+        configuration.channelCount = 2
+        let filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+        let stream = SCStream(filter: filter, configuration: configuration, delegate: pipeline)
+        self.stream = stream
+        try stream.addStreamOutput(pipeline, type: .audio, sampleHandlerQueue: pipeline.queue)
+        try await stream.startCapture()
+        streamStarted = true
+    }
+
+    private func haltInputs(_ pipeline: CaptureAudioIO?) async -> String? {
         if let engineObserver { NotificationCenter.default.removeObserver(engineObserver) }
         engineObserver = nil
         if let engine { engine.stop(); engine.inputNode.removeTap(onBus: 0) }
         engine = nil
+        if usesSystemTap, systemTap != nil { return await releaseSystemTap() }
         let stream = self.stream
         self.stream = nil
         let shouldStop = streamStarted
         streamStarted = false
         if let stream {
-            defer { if let io { try? stream.removeStreamOutput(io, type: .audio) } }
+            defer { if let pipeline { try? stream.removeStreamOutput(pipeline, type: .audio) } }
             if shouldStop {
                 do { try await stream.stopCapture() }
                 catch { return error.localizedDescription }
             }
         }
         return nil
+    }
+
+    /// Keep ownership on a HAL cleanup failure so a later stop or start can retry.
+    private func releaseSystemTap() async -> String? {
+        guard let tap = systemTap else { return nil }
+        let error = await tap.stop()
+        if error == nil, systemTap === tap { systemTap = nil }
+        return error
     }
 
     private static func requireMicrophone() async throws {
@@ -244,7 +347,7 @@ public final class CaptureController: ObservableObject {
                 return display
             }
         } catch {
-            throw CaptureFailure("시스템 설정의 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음에서 Sift 권한을 확인해 주세요. \(error.localizedDescription)")
+            throw CaptureFailure("macOS 14.0–14.3에서 시스템 소리를 녹음하려면 시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음에서 Sift의 화면 및 오디오 권한을 허용해 주세요. \(error.localizedDescription)")
         }
         throw CaptureFailure("시스템 오디오를 녹음할 디스플레이를 찾지 못했습니다.")
     }

@@ -5,6 +5,10 @@ import UniformTypeIdentifiers
 import SiftCore
 import SiftCapture
 import SiftTranscription
+import SiftLocal
+import SiftSummary
+import SiftSpeakers
+import CryptoKit
 
 enum LibraryFilter: Hashable { case all, favorites, recent, category(UUID) }
 enum DocumentTab: String, CaseIterable { case transcript = "전사", summary = "요약", notes = "메모", references = "자료", context = "용어 검토" }
@@ -12,20 +16,33 @@ enum DocumentTab: String, CaseIterable { case transcript = "전사", summary = "
 @MainActor
 final class WorkspaceModel: ObservableObject {
     static var hasActiveWork = false
+    @Published var preferences = SiftPreferences() { didSet { preferencesDidChange() } }
+    let hardwareProfile = HardwareProfile.current
+    var preferencesRepository: SiftPreferencesRepository?
+    var settingsActivated = false
+    var settingsRefresh: Task<Void, Never>?
+    var idleSleepActivity: NSObjectProtocol?
+    private var recordingFinalizationStart: Double?
+    private var recordingPreferences: SiftPreferences?
+    var localTasks: [UUID: Task<Void, Never>] = [:]
+    private(set) var localAI: LocalWorkspaceController!
     @Published var documents: [RecordingDocument] = []
     @Published var categories: [RecordingCategory] = []
-    @Published var selection: UUID? { didSet { if selection != oldValue { stopPlayback(); transcriptSearch = "" } } }
+    private(set) var documentNavigationID = UUID()
+    @Published var selection: UUID? { didSet { if selection != oldValue { documentNavigationID = UUID(); stopPlayback(); transcriptSearch = "" } } }
     @Published var filter: LibraryFilter = .all
     @Published var search = ""
     @Published var transcriptSearch = ""
-    @Published var tab: DocumentTab = .transcript
+    @Published var tab: DocumentTab = .transcript { didSet { if tab != oldValue { documentNavigationID = UUID() } } }
     @Published var showRecordingSetup = false
     @Published var showCategorySetup = false
     @Published var showCloudConsent = false
+    @Published private(set) var captureInterruption: String?
     @Published var errorMessage: String?
     @Published var activityMessage: String?
     @Published var busyRecordings: Set<UUID> = []
     @Published var referenceWork: Set<UUID> = []
+    @Published var lastRecordedID: UUID?
     @Published var recordingID: UUID?
     let playback = PlaybackController()
     var playbackTime: Double { playback.time }
@@ -72,16 +89,49 @@ final class WorkspaceModel: ObservableObject {
     private var cloudTasks: [UUID: Task<Void, Never>] = [:]
     private let apiKeyLoader: () throws -> String?
 
-    init(library: LibraryStore? = nil, apiKeyLoader: @escaping () throws -> String? = { try SecureKeyStore.load() }) {
+    private let captureAttention: @MainActor (Bool) -> Void
+
+    private static func dockCaptureAttention() -> @MainActor (Bool) -> Void {
+        var request: Int?
+        return { visible in
+            guard let app = NSApp else { return }
+            app.dockTile.badgeLabel = visible ? "!" : nil
+            if visible, !app.isActive {
+                request = app.requestUserAttention(.informationalRequest)
+            } else if let previous = request {
+                app.cancelUserAttentionRequest(previous)
+                request = nil
+            }
+        }
+    }
+
+    func dismissCaptureInterruption() {
+        guard let message = captureInterruption else { return }
+        captureInterruption = nil
+        captureAttention(false)
+        if errorMessage == message { errorMessage = nil }
+    }
+
+    init(library: LibraryStore? = nil, captureErrorEvents: AnyPublisher<String?, Never>? = nil,
+         captureAttention: (@MainActor (Bool) -> Void)? = nil,
+         apiKeyLoader: @escaping () throws -> String? = { try SecureKeyStore.load() }) {
+        self.captureAttention = captureAttention ?? Self.dockCaptureAttention()
         self.apiKeyLoader = apiKeyLoader
         do {
             let customRoot = ProcessInfo.processInfo.environment["SIFT_LIBRARY_PATH"].map { URL(fileURLWithPath: $0) }
             store = try library ?? LibraryStore(rootURL: customRoot)
+            preferencesRepository = try SiftPreferencesRepository(rootURL: store?.rootURL)
+            var defaults = SiftPreferences()
+            if library == nil, let old = UserDefaults.standard.string(forKey: "recordingLanguage"),
+               let value = LocalLanguage(rawValue: old) ?? (["ko,en", "en,ko"].contains(old) ? .mixed : nil) { defaults.language = value }
+            preferences = try preferencesRepository?.load(defaults: defaults) ?? defaults
             try reload()
             if library == nil { Task { await recoverInterruptedWork() } }
         } catch { errorMessage = error.localizedDescription }
+        localAI = LocalWorkspaceController(modelsDirectory: preferencesRepository?.modelsDirectoryURL)
+        localAI.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
         capture.$segments.dropFirst().sink { [weak self] segments in
-            guard let self, let id = self.recordingID else { return }
+            guard let self, let id = self.recordingID, self.recordingPreferences == nil else { return }
             self.patch(id: id, persist: Date().timeIntervalSince(self.lastCheckpoint) >= 4) {
                 $0.segments = segments
                 $0.duration = self.capture.elapsed
@@ -93,11 +143,26 @@ final class WorkspaceModel: ObservableObject {
                 self.patch(id: id) { $0.duration = elapsed }
             }
         }.store(in: &subscriptions)
+        let failures = captureErrorEvents ?? capture.$errorMessage.eraseToAnyPublisher()
+        failures.compactMap { $0 }.sink { [weak self] message in
+            // Capture publishes input failures before it stops. Startup, export and
+            // finalization errors have their own UI and do not mean an input was lost.
+            guard let self, self.recordingID != nil, self.capture.isRecording,
+                  self.captureInterruption == nil, !message.isEmpty else { return }
+            self.captureInterruption = message
+            self.captureAttention(true)
+        }.store(in: &subscriptions)
         capture.$isRecording.removeDuplicates().dropFirst().sink { [weak self] active in
-            guard let self, !active, self.recordingID != nil, !self.stoppingRecording else { return }
+            guard let self, let id = self.recordingID else { return }
+            if active {
+                self.lastRecordedID = id
+                self.dismissCaptureInterruption()
+                return
+            }
+            guard !self.stoppingRecording else { return }
             Task { @MainActor in
                 // Capture can stop itself after an input/device failure. Persist the retained originals.
-                if !self.capture.isRecording && self.recordingID != nil && !self.stoppingRecording {
+                if !self.capture.isRecording && self.recordingID == id && !self.stoppingRecording {
                     await self.stopRecording()
                 }
             }
@@ -106,8 +171,29 @@ final class WorkspaceModel: ObservableObject {
 
     var selectedDocument: RecordingDocument? { documents.first { $0.id == selection } }
     var pendingCloudDocument: RecordingDocument? { documents.first { $0.id == pendingCloudID } }
-    func effectiveModel(for document: RecordingDocument) -> String { document.modelID.isEmpty ? defaultModel : document.modelID }
+    func effectiveModel(for document: RecordingDocument) -> String { document.modelID.isEmpty || document.modelID.hasPrefix("openai_whisper-") ? defaultModel : document.modelID }
     func isCloudProcessing(_ id: UUID) -> Bool { cloudTasks[id] != nil }
+
+    enum QuitWork { case idle, recording, localProcessing, otherWork }
+
+    var quitWork: QuitWork {
+        if recordingID != nil || startingRecording || stoppingRecording || capture.isRecording || pendingRecordingResult != nil {
+            return .recording
+        }
+        if !cloudTasks.isEmpty || !referenceWork.isEmpty || !busyRecordings.isSubset(of: localTasks.keys) {
+            return .otherWork
+        }
+        return localTasks.isEmpty ? .idle : .localProcessing
+    }
+
+    func cancelLocalWorkForQuit(writer: DocumentTextWriter) async -> Bool {
+        guard quitWork == .localProcessing || quitWork == .idle, writer.flushAll(model: self) else { return false }
+        let tasks = Array(localTasks.values)
+        for task in tasks { task.cancel() }
+        for task in tasks { await task.value }
+        return quitWork == .idle && writer.flushAll(model: self)
+    }
+
     var visibleDocuments: [RecordingDocument] {
         documents.filter { document in
             let inFilter: Bool
@@ -188,14 +274,23 @@ final class WorkspaceModel: ObservableObject {
 
     func startRecording(title: String) async {
         guard !capture.isRecording, recordingID == nil, let store else { return }
+        for (id, task) in localTasks {
+            task.cancel()
+            patch(id: id) {
+                if $0.pendingLocalFinalizationFrom == nil { $0.addTranscriptionWarning("새 녹음을 우선하기 위해 이전 AI 처리를 중단했습니다. 필요하면 다시 실행해 주세요.") }
+            }
+        }
         startingRecording = true
         defer { startingRecording = false }
         do {
             let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
             var document = RecordingDocument(title: name.isEmpty ? "새 녹음 · \(Date().formatted(date: .abbreviated, time: .shortened))" : name)
             document.status = .recording
-            document.language = language
-            document.modelID = defaultModel
+            let frozen = preferences
+            recordingPreferences = frozen
+            document.language = frozen.language.inferenceCode
+            document.modelID = selectedLocalModel?.id ?? ""
+            document.titleEditedByUser = !name.isEmpty
             if case .category(let id) = filter { document.categoryID = id }
             try store.save(document)
             documents.insert(document, at: 0)
@@ -204,10 +299,20 @@ final class WorkspaceModel: ObservableObject {
             filter = .all
             tab = .transcript
             Self.hasActiveWork = true
-            try await capture.start(directory: store.directory(for: document.id), source: source, language: language, liveCaptions: liveCaptions)
+            let id = document.id
+            capture.onPCMChunk = localAI.begin(id: id, modelID: selectedLocalModel?.id, language: frozen.language.inferenceCode, source: frozen.captureSource) { [weak self] rows in
+                guard let self, self.recordingID == id else { return }
+                self.patch(id: id, persist: Date().timeIntervalSince(self.lastCheckpoint) >= 4) { $0.segments = rows }
+            }
+            idleSleepActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Sift recording")
+            try await capture.start(directory: store.directory(for: document.id), source: frozen.captureSource, language: frozen.language.inferenceCode, liveCaptions: false)
             showRecordingSetup = false
         } catch {
             if let id = recordingID { patch(id: id) { $0.status = .failed; $0.lastError = error.localizedDescription } }
+            localAI.abandon()
+            capture.onPCMChunk = nil
+            releaseRecordingActivity()
+            recordingPreferences = nil
             recordingID = nil
             Self.hasActiveWork = !busyRecordings.isEmpty
             errorMessage = error.localizedDescription
@@ -222,11 +327,19 @@ final class WorkspaceModel: ObservableObject {
             finishRecording(assets: pending.assets, duration: pending.duration, segments: pending.segments, failure: pending.failure)
             return
         }
+        let local = localAI.endLive()
+        recordingFinalizationStart = local.finalizeFrom
         do {
-            let assets = try await capture.stop()
-            finishRecording(assets: assets, duration: capture.elapsed, segments: capture.segments, failure: capture.errorMessage)
+            let assets = try await capture.stop(discardPendingPCM: true)
+            capture.onPCMChunk = nil
+            if capture.pcmStreamError != nil { recordingFinalizationStart = 0 }
+            if let id = recordingID, let warning = local.warning ?? capture.pcmStreamError {
+                patch(id: id) { $0.addTranscriptionWarning(warning) }
+            }
+            finishRecording(assets: assets, duration: capture.elapsed, segments: local.segments, failure: capture.errorMessage)
         } catch {
-            finishRecording(assets: capture.retainedAssets, duration: capture.elapsed, segments: capture.segments, failure: error.localizedDescription)
+            capture.onPCMChunk = nil
+            finishRecording(assets: capture.retainedAssets, duration: capture.elapsed, segments: local.segments, failure: error.localizedDescription)
         }
     }
 
@@ -243,6 +356,7 @@ final class WorkspaceModel: ObservableObject {
             $0.segments = segments
             $0.status = failure == nil ? .ready : .failed
             $0.lastError = failure
+            $0.pendingLocalFinalizationFrom = recordingFinalizationStart
         }
         guard saved else {
             recordingNeedsSave = true
@@ -250,12 +364,18 @@ final class WorkspaceModel: ObservableObject {
             // Preserve patch's storage error, rather than replacing it with a capture error.
             return false
         }
+        let completedPreferences = recordingPreferences
+        let finalizeFrom = recordingFinalizationStart
+        recordingFinalizationStart = nil
+        recordingPreferences = nil
+        releaseRecordingActivity()
         pendingRecordingResult = nil
         recordingNeedsSave = false
         recordingID = nil
         Self.hasActiveWork = !busyRecordings.isEmpty
         errorMessage = failure
-        if failure == nil { activityMessage = "녹음을 Mac에 저장했습니다. 고정밀 전사는 원하는 때 실행하세요." }
+        if failure == nil { activityMessage = "원본을 저장했습니다. 남은 전사를 정리합니다." }
+        if let completedPreferences { finishLocalProcessing(id: id, preferences: completedPreferences, finalizeFrom: finalizeFrom) }
         return true
     }
 
@@ -333,8 +453,9 @@ final class WorkspaceModel: ObservableObject {
                 // Load the latest in-memory document to preserve notes and metadata edited during upload.
                 patch(id: id) {
                     $0.applyFinalTranscript(result.segments)
+                    if !result.segments.isEmpty && !result.isPartial { $0.pendingLocalFinalizationFrom = nil }
                     $0.contextualSegments = result.contextualSegments
-                    $0.transcriptionWarnings = result.warnings
+                    for warning in result.warnings { $0.addTranscriptionWarning(warning) }
                     $0.status = result.isPartial ? .failed : .ready
                     $0.lastError = result.isPartial ? "일부 구간만 처리되었습니다. 경고를 확인하고 필요한 경우 다시 실행하세요." : nil
                 }
@@ -402,6 +523,7 @@ final class WorkspaceModel: ObservableObject {
                 }
                 patch(id: document.id) {
                     $0.audioFiles = recovered
+                    if document.status == .recording, !recovered.isEmpty { $0.pendingLocalFinalizationFrom = 0 }
                     $0.duration = max($0.duration, recovered.map(\.duration).max() ?? 0)
                     $0.status = recovered.isEmpty ? .failed : .ready
                     $0.lastError = document.status == .recording
@@ -426,8 +548,8 @@ final class WorkspaceModel: ObservableObject {
                 var document = RecordingDocument(title: url.deletingPathExtension().lastPathComponent)
                 document.duration = duration
                 document.status = .ready
-                document.modelID = defaultModel
-                document.language = language
+                document.modelID = selectedLocalModel?.id ?? ""
+                document.language = preferences.language.inferenceCode
                 if case .category(let categoryID) = filter { document.categoryID = categoryID }
                 let directory = try store.directory(for: document.id)
                 createdID = document.id

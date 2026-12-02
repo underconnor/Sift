@@ -6,28 +6,41 @@ struct LiveCaptionWindow: View {
     @ObservedObject var capture: CaptureController
     @EnvironmentObject private var workspace: WorkspaceModel
     var body: some View {
+        let interrupted = workspace.captureInterruption != nil
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 8) {
-                Circle().fill(capture.isRecording ? Color.red : .secondary).frame(width: 6, height: 6)
-                Text(capture.isRecording ? "실시간 자막" : "녹음 대기").font(.caption.weight(.semibold))
+                if interrupted {
+                    Label("녹음 중단", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange).font(.headline)
+                } else {
+                    Circle().fill(capture.isRecording ? Color.red : .secondary).frame(width: 6, height: 6)
+                    Text(capture.isRecording ? "실시간 자막" : (workspace.lastRecordedID.map { workspace.isLocalProcessing($0) } == true ? "전사 정리 중" : "저장된 자막"))
+                        .font(.caption.weight(.semibold))
+                }
                 Spacer()
                 Text(durationLabel(capture.elapsed)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                if capture.isRecording {
+                if interrupted {
+                    Button("확인") { workspace.dismissCaptureInterruption() }
+                        .controlSize(.small).accessibilityLabel("녹음 중단 알림 닫기")
+                } else if capture.isRecording {
                     Button("중지") { Task { await workspace.stopRecording() } }.controlSize(.small).disabled(workspace.stoppingRecording)
                 }
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
-                    if capture.segments.isEmpty {
-                        Text(capture.isRecording ? "듣고 있습니다…" : "녹음을 시작하면 여기에 실시간 자막이 표시됩니다.")
+                    if workspace.liveSegments.isEmpty {
+                        Text(interrupted ? "표시할 자막이 없습니다." : (capture.isRecording ? "듣고 있습니다…" : "녹음을 시작하면 여기에 실시간 자막이 표시됩니다."))
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(capture.segments.suffix(3)) { segment in
+                    ForEach(workspace.liveSegments.suffix(3)) { segment in
                         Text(segment.text).foregroundStyle(segment.isFinal ? Color.primary : .secondary).textSelection(.enabled)
                     }
                 }.font(.system(size: 20, weight: .medium)).lineSpacing(6).frame(maxWidth: .infinity, alignment: .leading)
             }.defaultScrollAnchor(.bottom)
-            Text(capture.captionStatus).font(.caption2).foregroundStyle(.tertiary)
+            Text(workspace.localCaptionStatus)
+                .font(interrupted ? .callout : .caption2)
+                .foregroundStyle(interrupted ? Color.primary : Color.secondary)
+                .textSelection(.enabled)
         }.padding(24).background(.regularMaterial)
     }
 }

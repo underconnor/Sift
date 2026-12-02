@@ -6,47 +6,65 @@ struct WorkspaceView: View {
     @State private var categoryName = ""
     @State private var deleteTarget: RecordingDocument?
     @State private var showTable = false
+    @State private var lastTabs: [UUID: DocumentTab] = [:]
+    @State private var collapsedCategories: Set<UUID?> = []
+    @FocusState private var searching: Bool
+
+    private var recordingSelection: Binding<UUID?> {
+        Binding(get: { showTable ? nil : model.selection }, set: { value in
+            if let value { select(value) }
+        })
+    }
 
     var body: some View {
         NavigationSplitView {
             sidebar
-                .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 260)
-        } content: {
-            library
-                .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 450)
+                .navigationSplitViewColumnWidth(min: 207, ideal: 248, max: 330)
         } detail: {
-            if let document = model.selectedDocument {
-                RecordingDetailView(document: document).id(document.id)
-            } else {
-                welcome
-            }
-        }
-        .searchable(text: $model.search, placement: .sidebar, prompt: "녹음, 전사, 메모 검색")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                if model.recordingID != nil {
-                    Button { Task { await model.stopRecording() } } label: { Label(model.recordingNeedsSave ? "저장 다시 시도" : "녹음 중지", systemImage: model.recordingNeedsSave ? "arrow.clockwise" : "stop.circle.fill") }
-                        .tint(.red)
-                        .disabled(model.startingRecording || model.stoppingRecording)
+            VStack(spacing: 0) {
+                if let message = model.captureInterruption {
+                    HStack(alignment: .firstTextBaseline, spacing: 9) {
+                        Label("녹음 중단", systemImage: "exclamationmark.circle").fontWeight(.semibold)
+                        Text(message).foregroundStyle(.secondary).textSelection(.enabled)
+                        Spacer(minLength: 8)
+                        if let id = model.lastRecordedID, showTable || model.selection != id {
+                            Button("녹음 보기") {
+                                select(id)
+                                model.dismissCaptureInterruption()
+                            }.buttonStyle(.borderless)
+                        }
+                        Button { model.dismissCaptureInterruption() } label: {
+                            Image(systemName: "xmark").fontWeight(.medium)
+                        }.buttonStyle(.plain).accessibilityLabel("녹음 중단 안내 닫기").help("닫기")
+                    }
+                    .font(.callout).padding(.horizontal, 20).padding(.vertical, 9)
+                    Divider()
+                }
+                if showTable {
+                    libraryTable
+                } else if let document = model.selectedDocument {
+                    RecordingDetailView(document: document).id(document.id)
                 } else {
-                    Button { model.showRecordingSetup = true } label: { Label("새 녹음", systemImage: "plus") }
+                    welcome
                 }
             }
         }
-        .sheet(isPresented: $model.showRecordingSetup) { RecordingSetupView().environmentObject(model) }
-        .sheet(isPresented: Binding(get: { model.showCloudConsent }, set: { if !$0 { model.dismissCloudConsent() } })) { CloudConsentView().environmentObject(model) }
+        .sheet(isPresented: Binding(get: { model.showCloudConsent }, set: { if !$0 { model.dismissCloudConsent() } })) {
+            CloudConsentView().environmentObject(model)
+        }
         .sheet(isPresented: $model.showCategorySetup) {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("새 카테고리").font(.title2.bold())
-                TextField("예: 강의, 인터뷰, 아이디어", text: $categoryName).textFieldStyle(.roundedBorder)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("새 카테고리").font(.headline)
+                TextField("카테고리 이름", text: $categoryName).textFieldStyle(.roundedBorder)
                 HStack {
                     Spacer()
-                    Button("취소") { model.showCategorySetup = false }
-                    Button("만들기") { model.addCategory(name: categoryName); categoryName = ""; model.showCategorySetup = false }
-                        .buttonStyle(.borderedProminent).disabled(categoryName.trimmingCharacters(in: .whitespaces).isEmpty)
-                        .keyboardShortcut(.defaultAction)
+                    Button("취소") { model.showCategorySetup = false }.keyboardShortcut(.cancelAction)
+                    Button("만들기") {
+                        model.addCategory(name: categoryName); categoryName = ""; model.showCategorySetup = false
+                    }.disabled(categoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                     .keyboardShortcut(.defaultAction)
                 }
-            }.padding(28).frame(width: 380)
+            }.padding(20).frame(width: 330)
         }
         .alert("확인이 필요합니다", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("확인") { model.errorMessage = nil }
@@ -55,146 +73,216 @@ struct WorkspaceView: View {
             Button("녹음과 자료 삭제", role: .destructive) { if let document = deleteTarget { model.deleteRecording(document.id) }; deleteTarget = nil }
             Button("취소", role: .cancel) { deleteTarget = nil }
         } message: { Text("원본 오디오, 전사, 첨부 자료가 함께 삭제됩니다.") }
+        .onChange(of: model.recordingID) { _, id in
+            if id != nil { showTable = false; model.search = "" }
+        }
     }
 
     private var sidebar: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "waveform.path").font(.title2.weight(.semibold)).foregroundStyle(Color.siftAccent)
-                Text("Sift").font(.system(size: 23, weight: .semibold, design: .rounded))
-                Spacer()
-            }.padding(.horizontal, 18).padding(.top, 28).padding(.bottom, 24)
-            List(selection: $model.filter) {
-                Section("라이브러리") {
-                    Label("모든 녹음", systemImage: "square.stack.3d.up").tag(LibraryFilter.all)
-                    Label("즐겨찾기", systemImage: "star").tag(LibraryFilter.favorites)
-                    Label("최근 7일", systemImage: "clock").tag(LibraryFilter.recent)
-                }
-                Section {
-                    ForEach(model.categories) { category in
-                        Label(category.name, systemImage: "folder").tag(LibraryFilter.category(category.id))
-                            .contextMenu { Button("카테고리 삭제", role: .destructive) { model.removeCategory(category) } }
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 7) {
+                Button(action: recordingAction) {
+                    Label(recordButtonTitle, systemImage: model.recordingID == nil ? "record.circle" : (model.recordingNeedsSave ? "arrow.clockwise" : "stop.circle.fill"))
+                        .labelStyle(SidebarLabelStyle()).font(.system(size: 13, weight: .medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 9).frame(height: 31).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .disabled(model.startingRecording || model.stoppingRecording)
+                    .foregroundStyle(model.recordingID == nil ? Color.primary : .red)
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass").fontWeight(.medium).foregroundStyle(.secondary)
+                    TextField("녹음 검색", text: $model.search).textFieldStyle(.plain)
+                        .focused($searching).accessibilityLabel("녹음, 전사, 메모 검색")
+                    if !model.search.isEmpty {
+                        Button { model.search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("검색 지우기")
                     }
-                    Button { model.showCategorySetup = true } label: { Label("카테고리 추가", systemImage: "plus") }.buttonStyle(.plain).foregroundStyle(.secondary)
-                } header: { Text("카테고리") }
-            }.listStyle(.sidebar)
-            Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 14) {
-                Button { model.importAudio() } label: { Label("오디오 가져오기", systemImage: "square.and.arrow.down") }.buttonStyle(.plain)
-                SettingsLink { Label("설정", systemImage: "gearshape") }.buttonStyle(.plain)
-                HStack(spacing: 5) {
-                    Image(systemName: "internaldrive")
-                    Text("이 Mac에 저장됨")
-                }.font(.caption).foregroundStyle(.tertiary)
-            }.font(.callout).foregroundStyle(.secondary).padding(20)
+                }.font(SiftTypography.sidebar).padding(.horizontal, 9).frame(height: 28)
+                    .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
+            }.padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 14)
+            HStack {
+                Text("녹음").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Menu {
+                    Button("카테고리 추가…", systemImage: "folder.badge.plus") { model.showCategorySetup = true }
+                    Button("오디오 가져오기…", systemImage: "square.and.arrow.down") { model.importAudio() }
+                    Button("목록을 표로 보기", systemImage: "tablecells") { showTable = true }
+                } label: { Label("라이브러리 작업", systemImage: "ellipsis").labelStyle(.iconOnly) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("라이브러리 작업")
+            }.padding(.horizontal, 16).padding(.bottom, 4)
+            groupedRecordings
+            if let id = model.recordingID, id != model.selection || showTable {
+                Button {
+                    select(id)
+                } label: {
+                    Label("진행 중인 녹음 보기", systemImage: "waveform").font(.callout)
+                }.buttonStyle(.borderless).padding(.horizontal, 16).padding(.vertical, 6)
+            }
+            if let selected = model.selectedLocalModel, !model.localModelInstalled || model.localDownloadProgress != nil {
+                SidebarModelDownload(model: selected, progress: model.localDownloadProgress,
+                                     download: model.downloadLocalModel, cancel: model.cancelLocalDownload)
+                    .padding(.horizontal, 16).padding(.vertical, 6)
+            }
+            SettingsLink {
+                Label("설정", systemImage: "gearshape").labelStyle(SidebarLabelStyle()).font(SiftTypography.sidebar)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).frame(height: 38).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(.secondary)
         }
     }
 
-    private var library: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(model.filterTitle).font(.title3.weight(.semibold))
-                Spacer()
-                Text("\(model.visibleDocuments.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                Button { showTable.toggle() } label: { Image(systemName: showTable ? "list.bullet" : "tablecells") }.buttonStyle(.plain).foregroundStyle(.secondary).help(showTable ? "목록으로 보기" : "표로 보기")
-            }.padding(.horizontal, 20).padding(.top, 22).padding(.bottom, 14)
-            if model.visibleDocuments.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: model.search.isEmpty ? "waveform" : "magnifyingglass").font(.system(size: 30, weight: .light)).foregroundStyle(.tertiary)
-                    Text(model.search.isEmpty ? "아직 녹음이 없습니다" : "검색 결과가 없습니다").font(.callout).foregroundStyle(.secondary)
-                    if model.search.isEmpty { Button("첫 녹음 시작") { model.showRecordingSetup = true }.buttonStyle(.bordered) }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if showTable {
-                Table(model.visibleDocuments, selection: $model.selection) {
-                    TableColumn("제목") { document in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(document.title).font(.callout).lineLimit(1)
-                            Text(document.createdAt.formatted(date: .abbreviated, time: .omitted)).font(.caption2).foregroundStyle(.secondary)
-                        }.padding(.vertical, 5)
-                    }
-                    TableColumn("길이") { document in Text(durationLabel(document.duration)).font(.caption.monospacedDigit()) }.width(55)
-                }.tableStyle(.inset)
-            } else {
-                List(selection: $model.selection) {
-                    ForEach(model.visibleDocuments) { document in
-                        RecordingRow(document: document, isRecording: model.recordingID == document.id && !model.recordingNeedsSave, isBusy: model.busyRecordings.contains(document.id), isSelected: model.selection == document.id)
-                            .tag(document.id)
+    private var groupedRecordings: some View {
+        let documents = model.visibleDocuments
+        let validIDs = Set(model.categories.map(\.id))
+        let groups = Dictionary(grouping: documents) { doc in doc.categoryID.flatMap { validIDs.contains($0) ? $0 : nil } }
+        return List(selection: recordingSelection) {
+            if !model.search.isEmpty && documents.isEmpty {
+                Text("검색 결과가 없습니다").font(.callout).foregroundStyle(.secondary)
+            }
+            ForEach(model.categories) { category in
+                if model.search.isEmpty || groups[category.id] != nil {
+                    Section(isExpanded: expansion(for: category.id)) {
+                        ForEach(groups[category.id] ?? []) { row($0) }
+                    } header: {
+                        Text(category.name).font(.caption.weight(.semibold)).lineLimit(1)
                             .contextMenu {
-                                Button(document.isFavorite ? "즐겨찾기 해제" : "즐겨찾기") { model.patch(id: document.id) { $0.isFavorite.toggle() } }
-                                Button("Finder에서 보기") { model.revealRecording(document) }
-                                Button("전사 내보내기…") { model.exportTranscript(document) }
-                                Divider()
-                                Button("삭제…", role: .destructive) { deleteTarget = document }
-                                    .disabled(model.recordingID == document.id || model.busyRecordings.contains(document.id))
+                                Button("카테고리 삭제", role: .destructive) { model.removeCategory(category) }
                             }
                     }
-                }.listStyle(.inset).scrollContentBackground(.hidden)
+                }
             }
-            if let id = model.recordingID, let recording = model.documents.first(where: { $0.id == id }) {
-                Button { model.selection = id } label: {
-                    HStack(spacing: 10) {
-                        Circle().fill(model.recordingNeedsSave ? .orange : .red).frame(width: 7, height: 7)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(model.recordingStatus).font(.caption.weight(.medium))
-                            Text(recording.title).font(.caption2).lineLimit(1)
-                        }
-                        Spacer()
-                        Text(durationLabel(model.capture.elapsed)).font(.caption.monospacedDigit())
-                    }.padding(14).background(Color.red.opacity(0.06))
-                }.buttonStyle(.plain)
+            if let unfiled = groups[nil] {
+                if model.categories.isEmpty {
+                    ForEach(unfiled) { row($0) }
+                } else {
+                    Section("미분류", isExpanded: expansion(for: nil)) { ForEach(unfiled) { row($0) } }
+                }
             }
+        }.listStyle(.sidebar).environment(\.defaultMinListRowHeight, 28)
+    }
+
+    private func expansion(for category: UUID?) -> Binding<Bool> {
+        Binding(get: { !model.search.isEmpty || !collapsedCategories.contains(category) }, set: { expanded in
+            if expanded { collapsedCategories.remove(category) } else { collapsedCategories.insert(category) }
+        })
+    }
+
+    private func row(_ document: RecordingDocument) -> some View {
+        HStack(spacing: 6) {
+            Text(document.title.isEmpty ? "제목 없는 녹음" : document.title)
+                .font(SiftTypography.sidebar).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 0)
+            if document.pendingLocalFinalizationFrom != nil {
+                Image(systemName: "clock").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .accessibilityLabel("전사 마무리 대기").help("전사 마무리 대기")
+            }
+            if model.recordingID == document.id {
+                Image(systemName: model.recordingNeedsSave ? "exclamationmark.circle" : "record.circle")
+                    .accessibilityLabel(model.recordingStatus)
+            } else if model.busyRecordings.contains(document.id) {
+                ProgressView().controlSize(.mini)
+            } else if document.status == .failed {
+                Image(systemName: "exclamationmark.circle").accessibilityLabel("확인 필요")
+            }
+        }.tag(document.id).help(document.title).contextMenu {
+            Button("Finder에서 보기") { model.revealRecording(document) }
+            Button("전사 내보내기…") { model.exportTranscript(document) }
+            Divider()
+            Button("삭제…", role: .destructive) { deleteTarget = document }
+                .disabled(model.recordingID == document.id || model.busyRecordings.contains(document.id))
         }
+    }
+
+    private var libraryTable: some View {
+        Table(model.visibleDocuments, selection: recordingSelection) {
+            TableColumn("제목") { Text($0.title).lineLimit(1) }
+            TableColumn("녹음 날짜") { Text($0.createdAt.formatted(date: .abbreviated, time: .shortened)) }
+            TableColumn("길이") { Text(durationLabel($0.duration)).monospacedDigit() }.width(65)
+        }.tableStyle(.inset).navigationTitle("녹음 목록")
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Button { showTable = false } label: { Label("녹음으로 돌아가기", systemImage: "chevron.backward") }
+                        .help("녹음으로 돌아가기")
+                }
+            }
     }
 
     private var welcome: some View {
-        VStack(spacing: 22) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 25).fill(Color.siftAccent.opacity(0.08)).frame(width: 100, height: 100)
-                Image(systemName: "waveform.and.magnifyingglass").font(.system(size: 42, weight: .light)).foregroundStyle(Color.siftAccent)
+        VStack(spacing: 12) {
+            Image(systemName: "waveform").font(.system(size: 26, weight: .medium)).foregroundStyle(.secondary)
+            Text(model.documents.isEmpty ? "녹음이 없습니다" : "녹음을 선택하세요").font(.title3.weight(.medium))
+            if model.documents.isEmpty {
+                Button("녹음 시작", action: recordingAction).buttonStyle(.bordered)
+                    .disabled(model.startingRecording || model.stoppingRecording)
+                Button("오디오 가져오기…") { model.importAudio() }.buttonStyle(.link)
             }
-            VStack(spacing: 10) {
-                Text("대화가, 정리가 되다.").font(.system(size: 30, weight: .semibold))
-                Text("지금 듣는 이야기를 기록하고,\n필요한 순간을 다시 찾아보세요.")
-                    .font(.system(size: 15)).foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(4)
-            }
-            HStack(spacing: 12) {
-                Button { model.showRecordingSetup = true } label: { Label("새 녹음", systemImage: "mic") }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-                Button("오디오 가져오기") { model.importAudio() }.buttonStyle(.bordered).controlSize(.large)
-            }.padding(.top, 8)
-            HStack(spacing: 24) {
-                Label("실시간 자막", systemImage: "captions.bubble")
-                Label("화자별 타임라인", systemImage: "person.2")
-                Label("자료와 함께", systemImage: "doc.on.doc")
-            }.font(.caption).foregroundStyle(.tertiary).padding(.top, 24)
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(nsColor: .textBackgroundColor))
+    }
+
+    private var recordButtonTitle: String {
+        if model.recordingNeedsSave { return "저장 다시 시도" }
+        if model.startingRecording { return "녹음 준비 중…" }
+        if model.stoppingRecording { return "녹음 저장 중…" }
+        return model.recordingID == nil ? "새 녹음" : "녹음 중지"
+    }
+
+    private func select(_ id: UUID) {
+        showTable = false
+        guard id != model.selection else { return }
+        if let current = model.selection { lastTabs[current] = model.tab }
+        model.selection = id
+        model.tab = lastTabs[id] ?? .transcript
+    }
+
+    private func recordingAction() {
+        showTable = false
+        if model.recordingID == nil {
+            if let current = model.selection { lastTabs[current] = model.tab }
+            Task { await model.startRecording(title: "") }
+        } else {
+            Task { await model.stopRecording() }
+        }
     }
 }
 
-struct RecordingRow: View {
-    let document: RecordingDocument
-    let isRecording: Bool
-    let isBusy: Bool
-    let isSelected: Bool
+private struct SidebarModelDownload: View {
+    let model: LocalModelDescriptor
+    let progress: Double?
+    let download: () -> Void
+    let cancel: () -> Void
+
+    private var description: String {
+        guard let bytes = model.downloadSizeBytes else { return model.displayName }
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return "\(model.displayName) · \(size)"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "waveform").foregroundColor(isRecording ? Color.red : (isSelected ? nil : .siftAccent)).font(.callout)
-                Text(document.title).font(.system(size: 13, weight: .medium)).lineLimit(2)
-                Spacer(minLength: 0)
-                if document.isFavorite { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.orange) }
+        if let progress {
+            let value = ModelDownloadProgress(progress)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.displayName).font(.callout.weight(.medium)).lineLimit(2)
+                HStack {
+                    Text(value.percentage).monospacedDigit()
+                    Spacer()
+                    Button("취소", action: cancel).buttonStyle(.borderless)
+                        .accessibilityLabel("\(model.displayName) 다운로드 취소")
+                }.font(.caption)
+                ProgressView(value: value.fraction)
+                    .accessibilityLabel("\(model.displayName) 다운로드")
+                    .accessibilityValue(value.percentage)
             }
-            if let first = document.displaySegments.first { Text(first.text).font(.caption).foregroundColor(isSelected ? nil : .secondary).opacity(isSelected ? 0.88 : 1).lineLimit(2) }
-            HStack(spacing: 6) {
-                Text(document.createdAt.formatted(date: .abbreviated, time: .omitted))
-                Text("·")
-                Text(durationLabel(document.duration)).monospacedDigit()
-                Spacer()
-                if isBusy { ProgressView().controlSize(.mini) }
-                else if isRecording { Text("REC").foregroundStyle(.red).fontWeight(.medium) }
-                else if document.status == .failed { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange) }
-                else if !document.attachments.isEmpty { Image(systemName: "paperclip") }
-            }.font(.system(size: 10)).foregroundColor(isSelected ? nil : .secondary).opacity(isSelected ? 0.8 : 1)
-        }.padding(.vertical, 10).padding(.horizontal, 2)
+        } else {
+            Button(action: download) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label("실시간 전사 모델 받기", systemImage: "arrow.down.circle").font(.callout)
+                    Text(description).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("실시간 전사 모델 받기")
+            .accessibilityValue(description)
+        }
     }
 }

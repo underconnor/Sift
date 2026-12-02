@@ -1,0 +1,46 @@
+# User instruction ledger
+
+This record preserves product instructions and their precedence. It is a task record, not evidence that a feature works.
+
+## 2026-12-02 — Initial product
+
+- Build Sift, an independent macOS recorder; do not derive it from Vibe code.
+- Prioritize transcription quality, Korean and English, speakers and a seekable timeline.
+- Show searchable transcription while recording; retain original audio, transcript and summary.
+- Capture microphone and desktop audio, attach PPT and other reference material, and use terminology context without inventing speech.
+- Provide organized recordings, categories, selectable models and low power use.
+- Expose read-only MCP access to Codex and Claude.
+- Develop publicly on GitHub; create original branding and Apple-native UI.
+- Use the user's architecture skills, a complete TODO, parallel GPT-6.2 Astra Ultra chats and agy Neon High evaluation.
+- Refine the right document pane; the first design looked like older Apple software.
+
+## 2026-12-03 — Usable local product, not an unavailable preview
+
+- Treat failed real-time transcription as a blocking product defect. A later retranscribe button is optional; live text is required.
+- A recording button starts recording directly. Move language and model choices into settings.
+- Make quality/performance settings visually understandable, including hardware-based recommendations and manual selection.
+- Default to local models; support model downloads. Do not depend on unavailable Korean Apple Speech assets.
+- Replace the double sidebar and favorites-centric navigation with one Codex-like sidebar.
+- Review typography, font sizes, spacing and the whole UI.
+- Provide settings sections/sidebar, an explicit summary button, automatic summary on/off and an after-recording summary preference.
+- Generating a summary also generates a title. Notes and summaries stay visible when navigating away and back.
+- Initially requested additional cloud providers, API cost warnings/usage and cloud sync of audio/references across devices.
+- **Latest scope correction: defer cloud work; complete local functionality first.** This overrides the earlier cloud expansion and sync request for this milestone. Existing explicit cloud actions must not become automatic.
+- Use two independent critical Claude evaluators with personas grounded in the user's expressed preferences: demanding everyday Korean user and reliability-focused reviewer. Resolve verified objections, document disagreements, and prioritize the user's directions over evaluator opinions.
+- Set an explicit goal and continually record the user's instructions.
+
+## Current acceptance boundary
+
+Demonstrate real local model inference, visible incremental text before stop, immediate capture, durable navigation, local summary/title, model download/recommendation settings and a single sidebar. Keep hardware, accuracy, latency, energy and reviewer evidence distinct from implementation claims. Cloud inference expansion, billing features and cross-device sync are deferred, not silently marked complete.
+
+## 2026-12-03 — Visual direction clarification
+
+- Match the calm, compact product language of Codex and Aside.
+- Avoid tacky selection boxes, ambiguous accent colors and unusually thin icons.
+- Use coherent neutral surfaces, clear selected states and consistent medium-weight icon strokes. This clarification takes priority over earlier teal/old-Apple styling and reviewer aesthetic preferences.
+
+## 2026-12-03 — Physical input verification approval
+
+- The user explicitly approved playing public test speech and verifying microphone/system capture now, after being told that surrounding speech or other app audio may be captured. Use an isolated temporary test library; do not use existing private recordings as fixtures.
+
+- The user confirmed completion of the macOS authentication requested for the isolated system-audio test. The implementation uses that audio-only grant.
