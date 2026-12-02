@@ -14,7 +14,7 @@ final class WorkspaceModel: ObservableObject {
     static var hasActiveWork = false
     @Published var documents: [RecordingDocument] = []
     @Published var categories: [RecordingCategory] = []
-    @Published var selection: UUID? { didSet { if selection != oldValue { stopPlayback() } } }
+    @Published var selection: UUID? { didSet { if selection != oldValue { stopPlayback(); transcriptSearch = "" } } }
     @Published var filter: LibraryFilter = .all
     @Published var search = ""
     @Published var transcriptSearch = ""
@@ -138,6 +138,20 @@ final class WorkspaceModel: ObservableObject {
         documents = listing.documents
         if !listing.warnings.isEmpty { errorMessage = "일부 녹음 문서를 읽지 못했습니다. 나머지 녹음은 사용할 수 있습니다.\n" + listing.warnings.prefix(3).joined(separator: "\n") }
         categories = try store.categories()
+    }
+
+    /// A moved manifest can return while an unsaved draft is still held in memory.
+    /// Retry only an existing valid document; never recreate an externally deleted recording.
+    func restoreDocumentForRetry(id: UUID) -> Bool {
+        if documents.contains(where: { $0.id == id }) { return true }
+        do {
+            guard let store else { return false }
+            documents.append(try store.load(id: id))
+            return true
+        } catch {
+            errorMessage = "문서를 다시 열지 못했습니다. 원래 위치로 복원한 뒤 저장을 다시 시도해 주세요."
+            return false
+        }
     }
 
     @discardableResult

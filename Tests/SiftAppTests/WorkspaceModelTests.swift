@@ -21,6 +21,21 @@ extension XCTestCase {
 
 @MainActor
 final class WorkspaceModelTests: XCTestCase {
+    func testTranscriptSearchResetsOnlyWhenSelectedRecordingChanges() async throws {
+        let first = RecordingDocument(title: "First")
+        let second = RecordingDocument(title: "Second")
+        let (model, _) = try workspace(for: first, additional: [second])
+        model.transcriptSearch = "speaker one"
+
+        model.selection = first.id
+        XCTAssertEqual(model.transcriptSearch, "speaker one")
+        model.selection = second.id
+        XCTAssertTrue(model.transcriptSearch.isEmpty)
+        model.transcriptSearch = "speaker two"
+        model.selection = nil
+        XCTAssertTrue(model.transcriptSearch.isEmpty)
+    }
+
     func testPersistedPatchRunsMutationExactlyOnce() async throws {
         let document = RecordingDocument(title: "Edited recording")
         let (model, store) = try workspace(for: document)

@@ -55,7 +55,6 @@ struct WorkspaceView: View {
             Button("녹음과 자료 삭제", role: .destructive) { if let document = deleteTarget { model.deleteRecording(document.id) }; deleteTarget = nil }
             Button("취소", role: .cancel) { deleteTarget = nil }
         } message: { Text("원본 오디오, 전사, 첨부 자료가 함께 삭제됩니다.") }
-        .onChange(of: model.selection) { _, _ in model.stopPlayback(); model.transcriptSearch = "" }
     }
 
     private var sidebar: some View {

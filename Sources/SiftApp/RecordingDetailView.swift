@@ -11,7 +11,6 @@ struct RecordingDetailView: View {
     @State private var editedSegmentID: UUID?
     @State private var editedText = ""
     @State private var tagDraft = ""
-    @State private var tagsDirty = false
     @State private var sheetError: String?
     @State private var titleDraft = ""
     @State private var notesDraft = ""
@@ -60,8 +59,8 @@ struct RecordingDetailView: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .documentColumn().padding(.vertical, 4)
             }
-            DocumentNavigation(selection: $model.tab, searching: showingSearch) {
-                showingSearch.toggle()
+            DocumentNavigation(selection: $model.tab, searching: showingSearch || !model.transcriptSearch.isEmpty) {
+                showingSearch = !(showingSearch || !model.transcriptSearch.isEmpty)
                 if !showingSearch { model.transcriptSearch = "" }
             }
             if model.tab == .transcript && (showingSearch || !model.transcriptSearch.isEmpty) {
@@ -118,8 +117,8 @@ struct RecordingDetailView: View {
             }
         }
         .onAppear {
-            tagDraft = document.tags.joined(separator: ", ")
             let unsaved = DocumentTextWriter.shared.pending[document.id]
+            tagDraft = unsaved?.tags ?? document.tags.joined(separator: ", ")
             titleDraft = unsaved?.title ?? document.title
             notesDraft = unsaved?.notes ?? document.notes
         }
@@ -227,7 +226,7 @@ struct RecordingDetailView: View {
                     .frame(maxWidth: 150, alignment: .leading).fixedSize(horizontal: true, vertical: false)
                     .help("카테고리 변경")
                 Button {
-                    if !tagsDirty { tagDraft = document.tags.joined(separator: ", ") }
+                    tagDraft = DocumentTextWriter.shared.pending[document.id]?.tags ?? document.tags.joined(separator: ", ")
                     editingTags.toggle()
                 } label: {
                     HStack(spacing: 5) {
@@ -248,7 +247,10 @@ struct RecordingDetailView: View {
                     .popover(isPresented: $editingTags) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("태그").font(.headline)
-                            TextField("쉼표로 구분", text: Binding(get: { tagDraft }, set: { tagDraft = $0; tagsDirty = true }))
+                            TextField("쉼표로 구분", text: Binding(get: { tagDraft }, set: {
+                                tagDraft = $0
+                                DocumentTextWriter.shared.update(\.tags, to: $0, id: document.id, model: model)
+                            }))
                                 .textFieldStyle(.roundedBorder).onSubmit { editingTags = false }
                             HStack { Spacer(); Button("완료") { editingTags = false }.keyboardShortcut(.defaultAction) }
                         }.padding(16).frame(width: 245)
@@ -266,7 +268,7 @@ struct RecordingDetailView: View {
                 Text(durationLabel(model.capture.elapsed)).monospacedDigit().font(.callout)
                 Spacer()
                 LevelMeter(level: model.capture.level).frame(width: 90, height: 20).accessibilityLabel("입력 음량")
-                Button { openWindow(id: "live-captions") } label: { Image(systemName: "captions.bubble") }.buttonStyle(.plain).help("작은 실시간 자막 창")
+                Button { openWindow(id: "live-captions") } label: { Image(systemName: "captions.bubble") }.buttonStyle(.plain).help("작은 실시간 자막 창").accessibilityLabel("실시간 자막 창 열기")
                 Button { Task { await model.stopRecording() } } label: { Label(model.recordingNeedsSave ? "저장 다시 시도" : (model.stoppingRecording ? "저장 중…" : "중지"), systemImage: model.recordingNeedsSave ? "arrow.clockwise" : "stop.fill") }.controlSize(.small).disabled(model.stoppingRecording || model.startingRecording)
             }
             Text(model.recordingNeedsSave ? "녹음은 멈췄습니다. 저장 공간과 접근 권한을 확인한 뒤 다시 저장해 주세요." : (model.capture.errorMessage ?? model.capture.captionStatus))
@@ -474,6 +476,10 @@ struct RecordingDetailView: View {
         .onChange(of: player.isPlaying) { _, playing in
             updatePlayingSegment(segments, time: player.time, playing: playing)
         }
+        .onChange(of: segments) { _, updated in
+            playingSegment = nil
+            updatePlayingSegment(updated, time: player.time, playing: player.isPlaying)
+        }
     }
 
     private func updatePlayingSegment(_ segments: [TranscriptSegment], time: Double, playing: Bool) {
@@ -495,9 +501,7 @@ struct RecordingDetailView: View {
     }
 
     private func saveTags() {
-        guard tagsDirty else { return }
-        let tags = tagDraft.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        if tags == document.tags || model.patch(id: document.id, { $0.tags = tags }) { tagsDirty = false }
+        DocumentTextWriter.shared.flush(document.id, model: model)
     }
 }
 

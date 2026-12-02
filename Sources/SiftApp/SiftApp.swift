@@ -56,8 +56,8 @@ final class SiftAppDelegate: NSObject, NSApplicationDelegate {
         if !WorkspaceModel.hasActiveWork {
             guard !savedDrafts else { return .terminateNow }
             let alert = NSAlert()
-            alert.messageText = "저장하지 못한 메모가 있습니다"
-            alert.informativeText = "저장 공간과 접근 권한을 확인해 주세요. 지금 종료하면 저장하지 못한 제목과 메모 변경을 잃게 됩니다."
+            alert.messageText = "저장하지 못한 변경이 있습니다"
+            alert.informativeText = "저장 공간과 접근 권한을 확인해 주세요. 지금 종료하면 저장하지 못한 제목, 메모, 태그 변경을 잃게 됩니다."
             alert.addButton(withTitle: "Sift로 돌아가기")
             alert.addButton(withTitle: "저장하지 않고 종료")
             return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel

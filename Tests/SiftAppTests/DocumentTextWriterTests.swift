@@ -6,6 +6,71 @@ import XCTest
 
 @MainActor
 final class DocumentTextWriterTests: XCTestCase {
+    func testFlushAllSavesPendingCommaSeparatedTagsWithoutClosingEditor() async throws {
+        let document = RecordingDocument(title: "Open tag editor", tags: ["Old"])
+        let (model, store) = try workspace(for: document)
+        let writer = DocumentTextWriter()
+        writer.update(\.tags, to: "  회의 자료, , Engineering  , \n 발표  ", id: document.id, model: model)
+        XCTAssertEqual(try store.load(id: document.id).tags, ["Old"])
+
+        XCTAssertTrue(writer.flushAll(model: model))
+
+        XCTAssertEqual(try store.load(id: document.id).tags, ["회의 자료", "Engineering", "발표"])
+        XCTAssertNil(writer.pending[document.id])
+        writer.update(\.tags, to: " ,  ", id: document.id, model: model)
+        XCTAssertTrue(writer.flushAll(model: model))
+        XCTAssertEqual(try store.load(id: document.id).tags, [])
+    }
+
+    func testFailedTagSavePreservesExactDraftForRetryAfterSwitch() async throws {
+        let edited = RecordingDocument(title: "Edited recording", tags: ["Original"])
+        let other = RecordingDocument(title: "Other", tags: ["Unrelated"])
+        let (model, store) = try workspace(for: edited, additional: [other])
+        let writer = DocumentTextWriter()
+        let raw = "  New label ,    다음, "
+        writer.update(\.tags, to: raw, id: edited.id, model: model)
+        let manifest = try store.directory(for: edited.id).appendingPathComponent("recording.json")
+        try Data("invalid JSON".utf8).write(to: manifest, options: .atomic)
+        model.selection = other.id
+
+        writer.flush(edited.id, model: model)
+        XCTAssertEqual(writer.pending[edited.id]?.tags, raw)
+        XCTAssertFalse(writer.flushAll(model: model))
+        try store.save(edited)
+        XCTAssertTrue(writer.flushAll(model: model))
+
+        XCTAssertEqual(try store.load(id: edited.id).tags, ["New label", "다음"])
+        XCTAssertEqual(try store.load(id: other.id), other)
+        XCTAssertNil(writer.pending[edited.id])
+    }
+
+    func testDraftRetryReopensRestoredRecordingWithoutRecreatingMissingManifest() async throws {
+        let missing = RecordingDocument(title: "Temporarily missing", notes: "Old note")
+        let selected = RecordingDocument(title: "Current selection")
+        let (model, store) = try workspace(for: selected, additional: [missing])
+        let writer = DocumentTextWriter()
+        writer.update(\.notes, to: "Edited before storage disconnected", id: missing.id, model: model)
+        let manifest = try store.directory(for: missing.id).appendingPathComponent("recording.json")
+        let heldManifest = store.rootURL.appendingPathComponent("held.json")
+        try FileManager.default.moveItem(at: manifest, to: heldManifest)
+
+        XCTAssertFalse(writer.flushAll(model: model))
+        XCTAssertFalse(model.documents.contains { $0.id == missing.id })
+        XCTAssertFalse(writer.flushAll(model: model))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manifest.path))
+        XCTAssertEqual(writer.pending[missing.id]?.notes, "Edited before storage disconnected")
+        try FileManager.default.moveItem(at: heldManifest, to: manifest)
+        try store.update(id: missing.id) { $0.title = "Recovered title" }
+
+        XCTAssertTrue(writer.flushAll(model: model))
+        let saved = try store.load(id: missing.id)
+        XCTAssertEqual(saved.title, "Recovered title")
+        XCTAssertEqual(saved.notes, "Edited before storage disconnected")
+        XCTAssertEqual(model.documents.first { $0.id == missing.id }, saved)
+        XCTAssertEqual(model.selectedDocument, selected)
+        XCTAssertNil(writer.pending[missing.id])
+    }
+
     func testRapidTitleAndNoteChangesPublishOneCombinedSave() async throws {
         let document = RecordingDocument(title: "Initial", notes: "Before")
         let (model, store) = try workspace(for: document)

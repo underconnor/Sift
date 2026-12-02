@@ -36,9 +36,10 @@ Checked items state what was built and how it was checked. Open items require ad
 ## MCP, review and delivery
 
 - [x] Provide a read-only stdio helper for Codex and Claude to list/search recordings and retrieve summary, transcript and original audio. Test pagination, path boundaries and the bundled helper on an open pipe. [Client setup](docs/mcp.md)
-- [ ] Register the installed helper in both clients and retrieve the same test recording’s summary, full transcript and original from each.
+- [x] Register the installed helper in Codex, Claude Code and Claude Desktop. Verify enabled Codex configuration, a successful Claude Code connection and the installed helper’s open-pipe protocol checks.
+- [ ] After clients reload their configuration, retrieve a consented recording’s summary, full transcript and original from each client.
 - [x] Run parallel GPT-6.2 Astra Ultra implementation, resource, documentation and verification work with independent integration QA. Use agy Neon High supplied-source reviews and disposition findings against code and fixtures.
 - [x] Run local behavior tests, package a development app with its icon and helper, and verify its local signature. See the verification record for the scope of each run.
 - [x] Create the public GitHub repository and add a workflow for macOS tests, packaging and a helper smoke test.
-- [ ] Publish the integrated source and record the first passing GitHub Actions run for that revision.
-- [ ] Verify the installed build and helper from their installation paths after the final integration run.
+- [x] Publish the integrated source. The initial revision passed GitHub Actions tests, packaging and MCP checks; final follow-up results are linked in the verification record.
+- [x] Verify the installed app at `/Applications/Sift.app` and its bundled helper. Test tag persistence while quitting with the editor open, strict signature validation and the installed MCP protocol.

@@ -7,6 +7,7 @@ final class DocumentTextWriter {
     struct Draft {
         var title: String?
         var notes: String?
+        var tags: String?
     }
 
     static let shared = DocumentTextWriter()
@@ -25,9 +26,15 @@ final class DocumentTextWriter {
     func flush(_ id: UUID, model: WorkspaceModel) {
         saves.removeValue(forKey: id)?.cancel()
         guard let draft = pending[id] else { return }
+        guard model.restoreDocumentForRetry(id: id) else { return }
         let saved = model.patch(id: id) { doc in
             if let title = draft.title { doc.title = title }
             if let notes = draft.notes { doc.notes = notes }
+            if let tags = draft.tags {
+                doc.tags = tags.components(separatedBy: ",").map {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                }.filter { !$0.isEmpty }
+            }
         }
         if saved { pending[id] = nil }
     }
