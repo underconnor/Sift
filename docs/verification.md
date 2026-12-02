@@ -1,0 +1,46 @@
+# Verification record
+
+On December 2, 2026, a locally built Sift development app launched on macOS 27.2.1. Native-window inspection used a temporary recording library with generated audio and synthetic transcripts. Sift is a standalone Swift package with five production targets and no external package dependencies. Its fixtures use no Vibe source or private recordings. The package targets macOS 14 and uses local ad-hoc signing by default. The [requirements checklist](../TODO.md) tracks installation, publication and checks that need real input or a provider account.
+
+## What was exercised
+
+| Area | Evidence | What remains |
+| --- | --- | --- |
+| Document window | In the running app, the integration reviewer checked the typography, text tabs and search highlighting, pasted a note and confirmed persistence, and started playback at 00:04 from a transcript timestamp. A separate SwiftUI harness rendered all five tabs at 790 pt in light appearance and 460 pt in dark appearance. Search returned a preserved edit even when it was absent from the current transcript. [Detail pane](../Sources/SiftApp/RecordingDetailView.swift) · [Draft-write tests](../Tests/SiftAppTests/DocumentTextWriterTests.swift) | Physical Korean IME composition, VoiceOver, and the material fallback on a Mac running macOS 14. |
+| Library and history | Temporary stores exercised concurrent edits, deletion during background work, partial recovery and preservation of old final revisions. The library can switch between list and table. Local title and note changes coalesce over 400 ms and flush when leaving an editor. [Storage tests](../Tests/SiftCoreTests/LibraryStoreTests.swift) · [Workspace tests](../Tests/SiftAppTests/WorkspaceModelTests.swift) | Large-library search latency. Speaker renames use stored identifiers. Identity across diarization runs or upload parts needs human review. |
+| Capture and live captions | Generated audio exercised stereo channel content, different input rates, timing gaps, overlap, simultaneous track mixing and retention of originals. A separate process reopened and decoded all 128,000 frames of an eight-second synthetic CAF after the writer exited abruptly. Simulated Speech callbacks covered stale results, provisional text, rollover, silence and a bounded stop. [Capture tests](../Tests/SiftCaptureTests/CaptureTests.swift) · [Floating caption window](../Sources/SiftApp/LiveCaptionWindow.swift) | Live TCC prompts, actual microphone/system streams, hardware drift, installed Speech assets, Bluetooth/display changes and long sessions. Mixed-input local captions use the microphone. For a mixed-language setting, the local recognizer previews the first selected language. |
+| Model selection and consent | The running app displayed all six choices and disclosed that two-pass mode submits the audio twice. Fixtures exercised a frozen recording-specific request, missing-key retry, each request format, timestamp bounds, summary output, multipart offsets, and incomplete results. A generated 241-second file over 25 MB became two independently decodable inputs. [Workspace tests](../Tests/SiftAppTests/WorkspaceModelTests.swift) · [Provider tests](../Tests/SiftTranscriptionTests/ProviderTests.swift) | Signed-app Keychain round trip, actual account/model access, paid requests, recognition accuracy, diarization, latency and cost. The dual-pass workflow stores a separate reading for comparison. Ordinary text-only responses carry upload-part time ranges. |
+| References and summaries | Generated PDF, PPTX, TXT and Markdown inputs exercised extraction, file bounds and malformed input handling. Request fixtures checked how optional terminology text is quoted and how summaries use the active transcript. [Reference tests](../Tests/SiftTranscriptionTests/ReferenceTests.swift) · [Model and format details](transcription-research.md) | Measure terminology improvement and unspoken insertions against the original audio. Legacy binary PPT and OCR of image-only slides/pages are unsupported. Large summaries are subject to an input budget. |
+| MCP and package | Six read-only tools and recording resources were exercised with temporary manifests. The packaged helper answered initialization and tool discovery while stdin stayed open, rejected invalid input and continued serving the next request. The local bundle passed strict signature verification and plist lint. [MCP tests](../Tests/SiftCoreTests/MCPRequestHandlerTests.swift) · [Open-pipe smoke test](../scripts/test-mcp.py) · [Bundle script](../scripts/build-app.sh) | Live Codex and Claude registration. An audio resource read serves up to 2 MiB. Larger originals are available by local path to a client with file access. |
+| Brand and energy | All ten ICNS representations decoded at their expected sizes. A rebuild reproduced the original PNG and ICNS on the same Mac. Capture bounds UI meter updates and playback uses a separate observable controller. [Brand assets](brand.md) · [Playback controller](../Sources/SiftApp/PlaybackController.swift) | Five idle process samples recorded CPU/RSS only. Compare sustained capture with and without captions on the target Mac, documenting hardware, source, duration and power method. |
+
+## Independent review and follow-up
+
+GPT-6.2 Astra Ultra workers implemented the app modules, resources and documentation in parallel. Integration QA exercised the running app separately. The agy evaluator used **Gemini 4 Neon High**. Its headless file-reading tool was denied, so the review used source supplied for each round. The evaluator produced findings and acceptance criteria. Developers ran the builds, fixtures and native-window checks.
+
+| Review | Disposition and evidence |
+| --- | --- |
+| Round 1, app and architecture | Final transcription now retains live captions, previous final revisions and edits. Stop handling preserves the caption tail, concurrent metadata edits survive background work, and the MCP executable responds to clients that keep their input pipe open. Regression coverage exists in the workspace, storage and transport checks above. |
+| Round 2A, document UI and app state | Per-recording cloud consent captures the intended request and missing credentials allow retry. Local attachment work has its own status. The detail pane gained a native toolbar, neutral tabs, a 740 pt reading column, metadata controls, segment history and a material playback bar. App and native-window checks covered the user-visible paths listed above. |
+| Round 2B, capture, provider and storage | Fixes covered flagging primary/secondary part disagreement, malformed provider success responses, narrower automatic retries, validation of stored media/reference paths, multichannel layout, cancellation during authorization and silent Speech windows. A generated AAC fixture did not reproduce the reported routine fragmentation. A synthetic 60-second silence gap on local storage did not reproduce input loss. Slow volumes and real hardware remain open. [Provider tests](../Tests/SiftTranscriptionTests/ProviderTests.swift) · [Capture tests](../Tests/SiftCaptureTests/CaptureTests.swift) · [Storage tests](../Tests/SiftCoreTests/LibraryStoreTests.swift) |
+
+Round 2B also led to regular-file checks on provider inputs, restrictions on external media references and quoted terminology in provider requests. The provider tests verified the media restriction setting and generated inputs. Crafted externally referenced movies remain untested. Reference text can still bias the provider toward an unspoken word. Speaker names the user chose are included when a summary sends the consented transcript.
+
+Assess real quality using a consented Korean/English corpus with human transcripts, speaker boundaries and named terms. Record language, model, mode, reference setting, latency and billed cost for each run. Compare disputed words with the original audio.
+
+## Reproducing the local checks
+
+```sh
+swift test
+bash scripts/build-app.sh
+python3 scripts/test-mcp.py build/Sift.app/Contents/Helpers/sift-mcp
+codesign --verify --deep --strict build/Sift.app
+```
+
+The redesigned pane passed a 60-test local suite. After the second source review, capture and provider workers separately reported 74 passing tests on their working snapshots, including 16 capture, 14 core, 31 transcription and 13 app tests. These counts identify the observed runs. Final integrated results, installation and remote CI are tracked separately. [CI workflow](../.github/workflows/ci.yml)
+
+## Integrated local build
+
+The final local integration run passed **81 XCTest cases**: 31 provider/reference, 14 core, 16 capture and 20 app cases. The release app and bundled helper built successfully, the bundle passed strict code-signature verification, and the interactive MCP smoke test passed. These are synthetic and local checks; they do not establish live transcription quality or battery life.
+
+Additional app regressions verify that a failed final recording write retains audio and the final caption tail for an explicit retry, including a missing manifest that is subsequently restored. A failed save no longer produces a success message or allows a new capture to overwrite that pending result. Graceful quit flushes drafts from every opened document and asks before discarding a draft that still cannot be saved.

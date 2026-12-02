@@ -1,0 +1,44 @@
+# Sift implementation checklist
+
+Checked items state what was built and how it was checked. Open items require additional evidence on a Mac, in a client, or against the provider. The [verification record](docs/verification.md) describes the fixtures, hands-on checks and remaining limits.
+
+## macOS app and recording library
+
+- [x] Package and launch a standalone SwiftUI development app named Sift. The app, capture, transcription, storage and read-only MCP transport have separate targets.
+- [x] Build an original app icon. Regenerate the PNG and ICNS from vector sources and decode all ten ICNS representations, including the dedicated 16 px drawing.
+- [x] Present recordings as a native list or table with managed categories, favorites, tags, editable titles, notes and library search. Switch views in the running app and reopen saved edits in an isolated library.
+- [x] Refine the right-hand document pane with a native toolbar, neutral text tabs, bounded reading width, visible segment actions and a compact playback bar. Inspect the running pane and render all five tabs in light and dark test windows.
+- [x] Keep audio assets, live captions, final revisions and user edits locally. Exercise concurrent updates, failed writes, interrupted manifests, and preservation of unmatched corrections with fixtures.
+- [ ] Complete a physical Korean input-method and VoiceOver workflow. Run the macOS 14 fallback on that OS.
+
+## Capture, live captions and playback
+
+- [x] Implement microphone, desktop audio and simultaneous capture. Verify sample values, clock alignment, original tracks and mixed output using generated PCM.
+- [x] Implement a floating caption window and in-recording transcript search. Test partial/final caption handling, recognition-window rollover and timeout with simulated callbacks.
+- [x] Implement permission and interruption reporting. Test cancellation during authorization, retained partial audio and startup recovery without prompting for access to a real device.
+- [x] Implement speaker timestamps, playback, track selection, a seekable timeline and ten-second skips. Select a four-second timestamp in the running app and observe playback from that position.
+- [ ] Record and play back real microphone, system and mixed inputs. Check grant, deny, revocation, device changes, drift and recovery after a sustained session.
+- [ ] Verify on-device Korean and English Speech assets and search while a real recording continues. Confirm usable latency and caption behavior on the target Mac.
+- [ ] Measure energy during representative recording sessions with captions enabled and disabled. Idle process samples alone do not measure recording power.
+
+## Transcription, references and privacy
+
+- [x] Expose six transcription choices including a two-pass speaker-plus-terminology mode. Inspect the picker and test model-specific request fields, response parsing and partial results with HTTP fixtures.
+- [x] Keep speaker-labeled turns, independent terminology readings and user corrections separately. Test renamed-speaker fallback and access to corrections that no longer match a current turn.
+- [x] Accept PDF, PPTX, TXT and Markdown references. Exercise local text extraction, optional bounded reference context and separate comparison text with generated inputs.
+- [x] Generate summaries from the active transcript and keep them separate from editable notes. Check the summary request and output parsing offline.
+- [x] Implement Keychain-backed API credentials and per-recording confirmation for cloud actions. Inspect the double-upload disclosure and test selection changes, missing keys and consented request identity.
+- [x] Split long audio into bounded parts with source offsets. Test later-part failures, preservation of partial results and limited retry behavior.
+- [ ] Exercise Keychain save, load and delete in the installed app. Run explicitly authorized paid requests for transcription and summary.
+- [ ] Compare Korean, English and mixed-language recordings against human references. Measure word/character error, named-term accuracy, speaker and timestamp errors, latency and cost before recommending a quality winner.
+- [ ] Test a long, real two-pass recording with references and a network interruption. Verify the cost and recovery experience for the affected account.
+
+## MCP, review and delivery
+
+- [x] Provide a read-only stdio helper for Codex and Claude to list/search recordings and retrieve summary, transcript and original audio. Test pagination, path boundaries and the bundled helper on an open pipe. [Client setup](docs/mcp.md)
+- [ ] Register the installed helper in both clients and retrieve the same test recording’s summary, full transcript and original from each.
+- [x] Run parallel GPT-6.2 Astra Ultra implementation, resource, documentation and verification work with independent integration QA. Use agy Neon High supplied-source reviews and disposition findings against code and fixtures.
+- [x] Run local behavior tests, package a development app with its icon and helper, and verify its local signature. See the verification record for the scope of each run.
+- [x] Create the public GitHub repository and add a workflow for macOS tests, packaging and a helper smoke test.
+- [ ] Publish the integrated source and record the first passing GitHub Actions run for that revision.
+- [ ] Verify the installed build and helper from their installation paths after the final integration run.

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Sift</title>
+  <desc id="desc">A single blue-black tape folds into an S on an off-white tile.</desc>
+  <defs>
+    <path id="tile" d="M512 100 C699 100 783 99 842 148 C901 196 924 257 924 427 V597 C924 767 901 828 842 876 C783 925 699 924 512 924 C325 924 241 925 182 876 C123 828 100 767 100 597 V427 C100 257 123 196 182 148 C241 99 325 100 512 100Z"/>
+    <linearGradient id="ground" x1="20%" y1="0%" x2="78%" y2="100%">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".54" stop-color="#F5F5F3"/>
+      <stop offset="1" stop-color="#E4E6E5"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0%" y1="0%" x2="100%" y2="75%">
+      <stop stop-color="#355F78"/>
+      <stop offset="1" stop-color="#5C8394"/>
+    </linearGradient>
+    <linearGradient id="reverse" x1="0%" y1="0%" x2="100%" y2="75%">
+      <stop stop-color="#163B53"/>
+      <stop offset=".5" stop-color="#345A70"/>
+      <stop offset="1" stop-color="#214252"/>
+    </linearGradient>
+    <linearGradient id="tail" x1="0%" y1="0%" x2="100%" y2="75%">
+      <stop stop-color="#567D8B"/>
+      <stop offset="1" stop-color="#3C6379"/>
+    </linearGradient>
+  </defs>
+  <use href="#tile" fill="#444C50" opacity=".1" transform="translate(0 7)"/>
+  <use href="#tile" fill="url(#ground)" stroke="#C7CECC" stroke-width="3"/>
+  <g transform="translate(0 -3)">
+    <path fill="url(#face)" d="M730 278 H428 C347 278 288 331 288 409 C307 380 354 373 406 398 H694 Q698 398 699 394 L734 284 Q736 278 730 278Z"/>
+    <path fill="url(#reverse)" d="M288 409 C307 380 354 373 406 398 L653 520 C714 549 741 581 736 626 C714 650 662 655 617 631 L364 506 C311 480 287 451 288 409Z"/>
+    <path fill="url(#tail)" d="M736 626 C714 650 662 655 617 631 H329 Q325 631 324 635 L289 740 Q287 746 293 746 H594 C673 746 731 700 736 626Z"/>
+  </g>
+</svg>

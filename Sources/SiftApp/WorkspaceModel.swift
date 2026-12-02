@@ -1,0 +1,512 @@
+import SwiftUI
+import Combine
+import AVFoundation
+import UniformTypeIdentifiers
+import SiftCore
+import SiftCapture
+import SiftTranscription
+
+enum LibraryFilter: Hashable { case all, favorites, recent, category(UUID) }
+enum DocumentTab: String, CaseIterable { case transcript = "전사", summary = "요약", notes = "메모", references = "자료", context = "용어 검토" }
+
+@MainActor
+final class WorkspaceModel: ObservableObject {
+    static var hasActiveWork = false
+    @Published var documents: [RecordingDocument] = []
+    @Published var categories: [RecordingCategory] = []
+    @Published var selection: UUID? { didSet { if selection != oldValue { stopPlayback() } } }
+    @Published var filter: LibraryFilter = .all
+    @Published var search = ""
+    @Published var transcriptSearch = ""
+    @Published var tab: DocumentTab = .transcript
+    @Published var showRecordingSetup = false
+    @Published var showCategorySetup = false
+    @Published var showCloudConsent = false
+    @Published var errorMessage: String?
+    @Published var activityMessage: String?
+    @Published var busyRecordings: Set<UUID> = []
+    @Published var referenceWork: Set<UUID> = []
+    @Published var recordingID: UUID?
+    let playback = PlaybackController()
+    var playbackTime: Double { playback.time }
+    var isPlaying: Bool { playback.isPlaying }
+    var playbackDuration: Double { playback.duration }
+    var playbackAssetID: UUID? { playback.assetID }
+    @Published var defaultModel = UserDefaults.standard.string(forKey: "transcriptionModel") ?? "sift-dual-pass"
+    @Published var language = UserDefaults.standard.string(forKey: "recordingLanguage") ?? "ko"
+    @Published var source: AudioSource = .microphone
+    @Published var liveCaptions = true
+    @Published var useReferenceContext = false
+    @Published var pendingCloudAction: CloudAction = .transcribe
+    @Published var keyConfigured = false
+    @Published var stoppingRecording = false
+    @Published var startingRecording = false
+    @Published private(set) var recordingNeedsSave = false
+
+    private struct PendingRecordingResult {
+        let assets: [AudioAsset]
+        let duration: TimeInterval
+        let segments: [TranscriptSegment]
+        let failure: String?
+    }
+    private var pendingRecordingResult: PendingRecordingResult?
+
+    var recordingStatus: String {
+        if recordingNeedsSave { return "저장 대기" }
+        if stoppingRecording { return "저장 중…" }
+        return startingRecording ? "입력 준비 중" : "녹음 중"
+    }
+
+    enum CloudAction { case transcribe, summarize }
+    private struct ApprovedCloudRequest {
+        let document: RecordingDocument
+        let action: CloudAction
+        let modelID: String
+        let includeReferences: Bool
+    }
+    let capture = CaptureController()
+    private(set) var store: LibraryStore?
+    private var subscriptions: Set<AnyCancellable> = []
+    private var lastCheckpoint: Date = .distantPast
+    private var pendingCloudID: UUID?
+    private var cloudTasks: [UUID: Task<Void, Never>] = [:]
+    private let apiKeyLoader: () throws -> String?
+
+    init(library: LibraryStore? = nil, apiKeyLoader: @escaping () throws -> String? = { try SecureKeyStore.load() }) {
+        self.apiKeyLoader = apiKeyLoader
+        do {
+            let customRoot = ProcessInfo.processInfo.environment["SIFT_LIBRARY_PATH"].map { URL(fileURLWithPath: $0) }
+            store = try library ?? LibraryStore(rootURL: customRoot)
+            try reload()
+            if library == nil { Task { await recoverInterruptedWork() } }
+        } catch { errorMessage = error.localizedDescription }
+        capture.$segments.dropFirst().sink { [weak self] segments in
+            guard let self, let id = self.recordingID else { return }
+            self.patch(id: id, persist: Date().timeIntervalSince(self.lastCheckpoint) >= 4) {
+                $0.segments = segments
+                $0.duration = self.capture.elapsed
+            }
+        }.store(in: &subscriptions)
+        capture.$elapsed.dropFirst().sink { [weak self] elapsed in
+            guard let self, let id = self.recordingID else { return }
+            if Date().timeIntervalSince(self.lastCheckpoint) >= 4 {
+                self.patch(id: id) { $0.duration = elapsed }
+            }
+        }.store(in: &subscriptions)
+        capture.$isRecording.removeDuplicates().dropFirst().sink { [weak self] active in
+            guard let self, !active, self.recordingID != nil, !self.stoppingRecording else { return }
+            Task { @MainActor in
+                // Capture can stop itself after an input/device failure. Persist the retained originals.
+                if !self.capture.isRecording && self.recordingID != nil && !self.stoppingRecording {
+                    await self.stopRecording()
+                }
+            }
+        }.store(in: &subscriptions)
+    }
+
+    var selectedDocument: RecordingDocument? { documents.first { $0.id == selection } }
+    var pendingCloudDocument: RecordingDocument? { documents.first { $0.id == pendingCloudID } }
+    func effectiveModel(for document: RecordingDocument) -> String { document.modelID.isEmpty ? defaultModel : document.modelID }
+    func isCloudProcessing(_ id: UUID) -> Bool { cloudTasks[id] != nil }
+    var visibleDocuments: [RecordingDocument] {
+        documents.filter { document in
+            let inFilter: Bool
+            switch filter {
+            case .all: inFilter = true
+            case .favorites: inFilter = document.isFavorite
+            case .recent: inFilter = document.createdAt > Date().addingTimeInterval(-7 * 86400)
+            case .category(let id): inFilter = document.categoryID == id
+            }
+            guard inFilter else { return false }
+            let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+            return query.isEmpty || ([document.title, document.notes, document.summary] + document.tags + document.displaySegments.map(\.text)).contains { $0.localizedStandardContains(query) }
+        }.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    var filterTitle: String {
+        switch filter {
+        case .all: return "모든 녹음"
+        case .favorites: return "즐겨찾기"
+        case .recent: return "최근 7일"
+        case .category(let id): return categories.first { $0.id == id }?.name ?? "카테고리"
+        }
+    }
+
+    func reload() throws {
+        guard let store else { return }
+        let listing = try store.listWithWarnings()
+        documents = listing.documents
+        if !listing.warnings.isEmpty { errorMessage = "일부 녹음 문서를 읽지 못했습니다. 나머지 녹음은 사용할 수 있습니다.\n" + listing.warnings.prefix(3).joined(separator: "\n") }
+        categories = try store.categories()
+    }
+
+    @discardableResult
+    func patch(id: UUID, persist: Bool = true, _ mutate: (inout RecordingDocument) -> Void) -> Bool {
+        guard let index = documents.firstIndex(where: { $0.id == id }) else { return false }
+        var current = documents[index]
+        if persist {
+            do {
+                if let store {
+                    // Only commit the fields this mutation owns against the latest stored revision.
+                    // Live caption checkpoints include the current complete live buffer.
+                    current = try store.update(id: id) { persisted in
+                        if id == self.recordingID {
+                            persisted.segments = current.segments
+                            persisted.duration = current.duration
+                        }
+                        mutate(&persisted)
+                    }
+                }
+                lastCheckpoint = Date()
+            }
+            catch {
+                if id != recordingID && ((error as? LibraryError) == .missingRecording || (error as? POSIXError)?.code == .ENOENT) {
+                    documents.removeAll { $0.id == id }
+                    if selection == id { selection = nil; stopPlayback() }
+                }
+                errorMessage = "저장하지 못했습니다: \(error.localizedDescription)"
+                return false
+            }
+        } else { mutate(&current); current.updatedAt = Date() }
+        documents[index] = current
+        return true
+    }
+
+    func startRecording(title: String) async {
+        guard !capture.isRecording, recordingID == nil, let store else { return }
+        startingRecording = true
+        defer { startingRecording = false }
+        do {
+            let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            var document = RecordingDocument(title: name.isEmpty ? "새 녹음 · \(Date().formatted(date: .abbreviated, time: .shortened))" : name)
+            document.status = .recording
+            document.language = language
+            document.modelID = defaultModel
+            if case .category(let id) = filter { document.categoryID = id }
+            try store.save(document)
+            documents.insert(document, at: 0)
+            recordingID = document.id
+            selection = document.id
+            filter = .all
+            tab = .transcript
+            Self.hasActiveWork = true
+            try await capture.start(directory: store.directory(for: document.id), source: source, language: language, liveCaptions: liveCaptions)
+            showRecordingSetup = false
+        } catch {
+            if let id = recordingID { patch(id: id) { $0.status = .failed; $0.lastError = error.localizedDescription } }
+            recordingID = nil
+            Self.hasActiveWork = !busyRecordings.isEmpty
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func stopRecording() async {
+        guard recordingID != nil, !stoppingRecording, !startingRecording else { return }
+        stoppingRecording = true
+        defer { stoppingRecording = false }
+        if let pending = pendingRecordingResult {
+            finishRecording(assets: pending.assets, duration: pending.duration, segments: pending.segments, failure: pending.failure)
+            return
+        }
+        do {
+            let assets = try await capture.stop()
+            finishRecording(assets: assets, duration: capture.elapsed, segments: capture.segments, failure: capture.errorMessage)
+        } catch {
+            finishRecording(assets: capture.retainedAssets, duration: capture.elapsed, segments: capture.segments, failure: error.localizedDescription)
+        }
+    }
+
+    /// Keep the final capture result alive until its manifest is committed.
+    /// A new recording must not reset the only remaining caption tail after an I/O failure.
+    @discardableResult
+    func finishRecording(assets: [AudioAsset], duration: TimeInterval, segments: [TranscriptSegment], failure: String?) -> Bool {
+        guard let id = recordingID else { return false }
+        pendingRecordingResult = PendingRecordingResult(assets: assets, duration: duration, segments: segments, failure: failure)
+        activityMessage = nil
+        let saved = patch(id: id) {
+            $0.audioFiles = assets
+            $0.duration = max($0.duration, duration, assets.map(\.duration).max() ?? 0)
+            $0.segments = segments
+            $0.status = failure == nil ? .ready : .failed
+            $0.lastError = failure
+        }
+        guard saved else {
+            recordingNeedsSave = true
+            Self.hasActiveWork = true
+            // Preserve patch's storage error, rather than replacing it with a capture error.
+            return false
+        }
+        pendingRecordingResult = nil
+        recordingNeedsSave = false
+        recordingID = nil
+        Self.hasActiveWork = !busyRecordings.isEmpty
+        errorMessage = failure
+        if failure == nil { activityMessage = "녹음을 Mac에 저장했습니다. 고정밀 전사는 원하는 때 실행하세요." }
+        return true
+    }
+
+    func addCategory(name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let category = RecordingCategory(name: name)
+        do { try store?.saveCategories(categories + [category]); categories.append(category) }
+        catch { errorMessage = error.localizedDescription }
+    }
+
+    func removeCategory(_ category: RecordingCategory) {
+        let remaining = categories.filter { $0.id != category.id }
+        do {
+            try store?.saveCategories(remaining)
+            categories = remaining
+            for document in documents where document.categoryID == category.id { patch(id: document.id) { $0.categoryID = nil } }
+            if filter == .category(category.id) { filter = .all }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func deleteRecording(_ id: UUID) {
+        guard id != recordingID, !busyRecordings.contains(id) else { return }
+        do {
+            try store?.delete(id: id)
+            DocumentTextWriter.shared.discard(id)
+            documents.removeAll { $0.id == id }
+            if selection == id { selection = nil; stopPlayback() }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func requestCloud(_ action: CloudAction) {
+        guard let document = selectedDocument, document.id != recordingID, !busyRecordings.contains(document.id), document.status != .recording, document.status != .processing else { return }
+        pendingCloudID = document.id
+        pendingCloudAction = action
+        useReferenceContext = false
+        showCloudConsent = true
+    }
+
+    private func performCloudAction(_ approved: ApprovedCloudRequest) async {
+        let document = approved.document
+        let id = document.id
+        guard id != recordingID, !busyRecordings.contains(id), documents.contains(where: { $0.id == id }), let store else { return }
+        let key: String
+        do {
+            guard let savedKey = try apiKeyLoader(), !savedKey.isEmpty else {
+                errorMessage = "설정에서 OpenAI API 키를 먼저 저장해 주세요. 키는 macOS 키체인에 보관됩니다."
+                return
+            }
+            key = savedKey
+        } catch { errorMessage = "키체인에서 API 키를 읽지 못했습니다: \(error.localizedDescription)"; return }
+        busyRecordings.insert(id)
+        Self.hasActiveWork = true
+        let action = approved.action
+        let effectiveModel = approved.modelID
+        let mayIncludeContext = action == .summarize || effectiveModel != "gpt-4o-transcribe-diarize"
+        let context = approved.includeReferences && mayIncludeContext ? String(document.attachments.map(\.extractedText).joined(separator: "\n\n").prefix(12000)) : ""
+        defer {
+            busyRecordings.remove(id)
+            cloudTasks[id] = nil
+            Self.hasActiveWork = recordingID != nil || !busyRecordings.isEmpty
+        }
+        guard patch(id: id, { $0.status = .processing; $0.lastError = nil }) else { return }
+        do {
+            let service = TranscriptionService()
+            switch action {
+            case .transcribe:
+                guard let audio = document.audioFiles.first(where: { $0.source == .mixed }) ?? document.audioFiles.first else {
+                    throw SiftUIError.message("전사할 오디오가 없습니다.")
+                }
+                let url = try store.audioURL(recordingID: id, asset: audio)
+                let configuration = TranscriptionConfiguration(modelID: effectiveModel, language: document.language, context: context, apiKey: key)
+                let result = try await service.transcribeDetailed(audioURL: url, configuration: configuration)
+                guard !result.segments.isEmpty || !result.contextualSegments.isEmpty else { throw SiftUIError.message("음성을 찾지 못했습니다. 원본은 보관되어 있습니다.") }
+                // Load the latest in-memory document to preserve notes and metadata edited during upload.
+                patch(id: id) {
+                    $0.applyFinalTranscript(result.segments)
+                    $0.contextualSegments = result.contextualSegments
+                    $0.transcriptionWarnings = result.warnings
+                    $0.status = result.isPartial ? .failed : .ready
+                    $0.lastError = result.isPartial ? "일부 구간만 처리되었습니다. 경고를 확인하고 필요한 경우 다시 실행하세요." : nil
+                }
+                activityMessage = result.isPartial ? nil : "고정밀 전사를 저장했습니다. 중요한 이름과 숫자는 원음과 함께 확인하세요."
+            case .summarize:
+                let summary = try await service.summarize(segments: document.displaySegments, context: context, apiKey: key)
+                patch(id: id) { $0.summary = summary; $0.status = .ready; $0.lastError = nil }
+                if selection == id { tab = .summary }
+            }
+        } catch {
+            let message = Task.isCancelled ? "전사·요약 작업을 취소했습니다. 기존 녹음과 전사는 보관되어 있습니다." : error.localizedDescription
+            patch(id: id) { $0.status = document.status == .ready ? .ready : .failed; $0.lastError = message }
+            errorMessage = message
+        }
+    }
+
+    @discardableResult
+    func launchCloudAction() -> Task<Void, Never>? {
+        guard let document = pendingCloudDocument, cloudTasks[document.id] == nil, !busyRecordings.contains(document.id) else { return nil }
+        let id = document.id
+        let approved = ApprovedCloudRequest(document: document, action: pendingCloudAction,
+                                            modelID: effectiveModel(for: document), includeReferences: useReferenceContext)
+        dismissCloudConsent()
+        let task = Task {
+            defer { self.cloudTasks[id] = nil }
+            await self.performCloudAction(approved)
+        }
+        cloudTasks[id] = task
+        return task
+    }
+
+    func dismissCloudConsent() { showCloudConsent = false; pendingCloudID = nil; useReferenceContext = false }
+
+    func cancelCloudAction(id: UUID) { cloudTasks[id]?.cancel() }
+
+    func recoverInterruptedWork() async {
+        guard let store else { return }
+        let interrupted = documents.filter { $0.status == .recording || $0.status == .processing }
+        for document in interrupted {
+            guard document.id != recordingID, !busyRecordings.contains(document.id) else { continue }
+            do {
+                var recovered = document.audioFiles
+                if document.status == .recording {
+                    for var candidate in try store.captureRecoveryCandidates(id: document.id) {
+                        let url = try store.audioURL(recordingID: document.id, asset: candidate)
+                        let asset = AVURLAsset(url: url)
+                        if let duration = try? await asset.load(.duration).seconds, duration.isFinite, duration > 0 {
+                            candidate.duration = duration
+                            recovered.append(candidate)
+                        }
+                    }
+                    let originals = recovered.filter { $0.source == .microphone || $0.source == .system }
+                    if !recovered.contains(where: { $0.source == .mixed }),
+                       originals.contains(where: { $0.source == .microphone }), originals.contains(where: { $0.source == .system }) {
+                        let urls = try originals.map { try store.audioURL(recordingID: document.id, asset: $0) }
+                        let output = try store.directory(for: document.id).appendingPathComponent("mixed-\(UUID().uuidString).m4a")
+                        do {
+                            try await CaptureAudioExporter.export(tracks: urls, to: output)
+                            let duration = try await AVURLAsset(url: output).load(.duration).seconds
+                            recovered.insert(AudioAsset(relativePath: output.lastPathComponent, source: .mixed, duration: duration), at: 0)
+                        } catch {
+                            errorMessage = "원본 트랙은 복구했지만 혼합 파일을 만들지 못했습니다: \(error.localizedDescription)"
+                        }
+                    }
+                }
+                patch(id: document.id) {
+                    $0.audioFiles = recovered
+                    $0.duration = max($0.duration, recovered.map(\.duration).max() ?? 0)
+                    $0.status = recovered.isEmpty ? .failed : .ready
+                    $0.lastError = document.status == .recording
+                        ? (recovered.isEmpty ? "이전 녹음이 중단되었고 재생 가능한 오디오를 복구하지 못했습니다. 원본 폴더는 보존되어 있습니다." : "이전 녹음이 예기치 않게 중단되었습니다. 읽을 수 있는 오디오를 복구했습니다. 원본을 확인해 주세요.")
+                        : "이전 전사·요약 작업이 중단되었습니다. 원본과 기존 전사는 보관되어 있으며 자동으로 다시 전송하지 않습니다."
+                }
+            } catch { errorMessage = "중단된 녹음 복구: \(error.localizedDescription)" }
+        }
+    }
+
+    func importAudio() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url, let store else { return }
+        Task {
+            var createdID: UUID?
+            do {
+                let asset = AVURLAsset(url: url)
+                let duration = try await asset.load(.duration).seconds
+                guard duration.isFinite, duration > 0 else { throw SiftUIError.message("읽을 수 있는 오디오가 아닙니다.") }
+                var document = RecordingDocument(title: url.deletingPathExtension().lastPathComponent)
+                document.duration = duration
+                document.status = .ready
+                document.modelID = defaultModel
+                document.language = language
+                if case .category(let categoryID) = filter { document.categoryID = categoryID }
+                let directory = try store.directory(for: document.id)
+                createdID = document.id
+                let ext = url.pathExtension.isEmpty ? "audio" : url.pathExtension.lowercased()
+                let filename = "original.\(ext)"
+                try FileManager.default.copyItem(at: url, to: directory.appendingPathComponent(filename))
+                document.audioFiles = [AudioAsset(relativePath: filename, source: .imported, duration: duration)]
+                try store.save(document)
+                documents.insert(document, at: 0)
+                selection = document.id
+                filter = .all
+            } catch {
+                if let createdID { try? store.delete(id: createdID) }
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func attachReferences() {
+        guard let id = selection, let store else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType.pdf, .plainText, UTType(filenameExtension: "md"), UTType(filenameExtension: "pptx")].compactMap { $0 }
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        guard !busyRecordings.contains(id) else { return }
+        busyRecordings.insert(id)
+        referenceWork.insert(id)
+        Self.hasActiveWork = true
+        Task {
+            defer {
+                busyRecordings.remove(id)
+                referenceWork.remove(id)
+                Self.hasActiveWork = recordingID != nil || !busyRecordings.isEmpty
+            }
+            for url in urls {
+                do {
+                    let size = (try url.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
+                    guard size <= 30 * 1024 * 1024 else { throw SiftUIError.message("자료 파일은 30 MB 이하로 첨부해 주세요.") }
+                    let text = try await Task.detached(priority: .utility) { try ReferenceExtractor.extract(url: url) }.value
+                    let directory = try store.directory(for: id).appendingPathComponent("references", isDirectory: true)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    let filename = UUID().uuidString + "." + url.pathExtension
+                    try FileManager.default.copyItem(at: url, to: directory.appendingPathComponent(filename))
+                    let reference = ReferenceAttachment(filename: url.lastPathComponent, relativePath: "references/" + filename, extractedText: text)
+                    patch(id: id) { $0.attachments.append(reference) }
+                } catch { errorMessage = "\(url.lastPathComponent): \(error.localizedDescription)" }
+            }
+            if selection == id { tab = .references }
+        }
+    }
+
+    func selectAudio(_ asset: AudioAsset, document: RecordingDocument) {
+        guard let store else { return }
+        do {
+            try playback.load(url: store.audioURL(recordingID: document.id, asset: asset), assetID: asset.id)
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func play(document: RecordingDocument, at time: Double? = nil) {
+        if playback.assetID == nil || !document.audioFiles.contains(where: { $0.id == playbackAssetID }) {
+            guard let asset = document.audioFiles.first(where: { $0.source == .mixed }) ?? document.audioFiles.first else { return }
+            selectAudio(asset, document: document)
+        }
+        playback.toggle(at: time)
+    }
+
+    func seek(_ time: Double) {
+        if playback.assetID == nil, let document = selectedDocument,
+           let asset = document.audioFiles.first(where: { $0.source == .mixed }) ?? document.audioFiles.first {
+            selectAudio(asset, document: document)
+        }
+        playback.seek(time)
+    }
+    func stopPlayback() { playback.stop() }
+
+    func revealRecording(_ document: RecordingDocument) {
+        if let url = try? store?.directory(for: document.id) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    }
+
+    func exportTranscript(_ document: RecordingDocument) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.nameFieldStringValue = document.title + ".md"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let transcript = document.exportTranscript()
+        let text = "# \(document.title)\n\n\(document.summary)\n\n## 전사\n\n\(transcript)\n\n## 메모\n\n\(document.notes)\n"
+        do { try text.write(to: url, atomically: true, encoding: .utf8) }
+        catch { errorMessage = error.localizedDescription }
+    }
+}
+
+enum SiftUIError: LocalizedError {
+    case message(String)
+    var errorDescription: String? { if case .message(let text) = self { return text }; return nil }
+}
