@@ -16,7 +16,9 @@ enum DocumentTab: String, CaseIterable { case transcript = "전사", summary = "
 @MainActor
 final class WorkspaceModel: ObservableObject {
     static var hasActiveWork = false
-    @Published var preferences = SiftPreferences() { didSet { preferencesDidChange() } }
+    @Published var preferences = SiftPreferences() { didSet { if !restoringPreferences { preferencesDidChange(previous: oldValue) } } }
+    var restoringPreferences = false
+    @Published var preferenceLoadStatus: PreferenceLoadStatus = .unavailable
     let hardwareProfile = HardwareProfile.current
     var preferencesRepository: SiftPreferencesRepository?
     var settingsActivated = false
@@ -33,6 +35,22 @@ final class WorkspaceModel: ObservableObject {
     @Published var filter: LibraryFilter = .all
     @Published var search = ""
     @Published var transcriptSearch = ""
+    @Published var showCommandSearch = false
+    @Published var searchIndexStatistics: SearchIndexStatistics?
+    @Published var searchIndexProgress: Double?
+    @Published var searchIndexMessage: String?
+    @Published var searchContentRevision = 0
+    var searchIndex: LibrarySearchIndex?
+    var searchIndexOperation: Task<Void, Never>?
+    var searchIndexOperationID = UUID()
+    var searchIndexUpdateTask: Task<Void, Never>?
+    var searchIndexDirtyIDs: Set<UUID> = []
+    var searchIndexDeletedIDs: Set<UUID> = []
+    @Published var cloudUsage: CloudUsageSnapshot?
+    @Published var cloudUsageError: String?
+    @Published var cloudUsageRefreshing = false
+    var cloudUsageRefreshID = UUID()
+    var cloudUsageRefreshTask: Task<Void, Never>?
     @Published var tab: DocumentTab = .transcript { didSet { if tab != oldValue { documentNavigationID = UUID() } } }
     @Published var showRecordingSetup = false
     @Published var showCategorySetup = false
@@ -49,12 +67,18 @@ final class WorkspaceModel: ObservableObject {
     var isPlaying: Bool { playback.isPlaying }
     var playbackDuration: Double { playback.duration }
     var playbackAssetID: UUID? { playback.assetID }
-    @Published var defaultModel = UserDefaults.standard.string(forKey: "transcriptionModel") ?? "sift-dual-pass"
+    var defaultModel: String {
+        get { preferences.cloud.transcriptionPresetID }
+        set { preferences.cloud.transcriptionPresetID = newValue }
+    }
     @Published var language = UserDefaults.standard.string(forKey: "recordingLanguage") ?? "ko"
     @Published var source: AudioSource = .microphone
     @Published var liveCaptions = true
     @Published var useReferenceContext = false
     @Published var pendingCloudAction: CloudAction = .transcribe
+    @Published var pendingCloudPresetID = "gpt-transcribe"
+    @Published var pendingCloudSaves: [UUID: PendingCloudSave] = [:]
+    var pendingCloudTitles: [UUID: String] = [:]
     @Published var keyConfigured = false
     @Published var stoppingRecording = false
     @Published var startingRecording = false
@@ -70,33 +94,27 @@ final class WorkspaceModel: ObservableObject {
     private var pendingRecordingResult: PendingRecordingResult?
 
     var recordingStatus: String {
-        if recordingNeedsSave { return "저장 대기" }
-        if startingRecording && stoppingRecording { return "준비 취소 중…" }
-        if stoppingRecording { return "저장 중…" }
-        return startingRecording ? "입력 준비 중" : "녹음 중"
+        if recordingNeedsSave { return preferences.interfaceLanguage.text("저장 대기", "Waiting to save") }
+        if startingRecording && stoppingRecording { return preferences.interfaceLanguage.text("준비 취소 중…", "Cancelling preparation…") }
+        if stoppingRecording { return preferences.interfaceLanguage.text("저장 중…", "Saving…") }
+        return startingRecording ? preferences.interfaceLanguage.text("입력 준비 중", "Preparing input") : preferences.interfaceLanguage.text("녹음 중", "Recording")
     }
 
     var recordingActionTitle: String {
-        if recordingNeedsSave { return "저장 다시 시도" }
-        if startingRecording { return stoppingRecording ? "준비 취소 중…" : "준비 취소" }
-        if stoppingRecording { return "녹음 저장 중…" }
-        return recordingID == nil ? "새 녹음" : "녹음 중지"
+        if recordingNeedsSave { return preferences.interfaceLanguage.text("저장 다시 시도", "Retry saving") }
+        if startingRecording { return stoppingRecording ? preferences.interfaceLanguage.text("준비 취소 중…", "Cancelling preparation…") : preferences.interfaceLanguage.text("준비 취소", "Cancel preparation") }
+        if stoppingRecording { return preferences.interfaceLanguage.text("녹음 저장 중…", "Saving recording…") }
+        return recordingID == nil ? preferences.interfaceLanguage.text("새 녹음", "New recording") : preferences.interfaceLanguage.text("녹음 중지", "Stop recording")
     }
 
     enum CloudAction { case transcribe, summarize }
-    private struct ApprovedCloudRequest {
-        let document: RecordingDocument
-        let action: CloudAction
-        let modelID: String
-        let includeReferences: Bool
-    }
     let capture: CaptureController
     private(set) var store: LibraryStore?
     private var subscriptions: Set<AnyCancellable> = []
     private var lastCheckpoint: Date = .distantPast
-    private var pendingCloudID: UUID?
-    private var cloudTasks: [UUID: Task<Void, Never>] = [:]
-    private let apiKeyLoader: () throws -> String?
+    var pendingCloudID: UUID?
+    var cloudTasks: [UUID: Task<Void, Never>] = [:]
+    let providerKeyLoader: (CloudProvider) throws -> String?
 
     private let captureAttention: @MainActor (Bool) -> Void
 
@@ -123,21 +141,36 @@ final class WorkspaceModel: ObservableObject {
 
     init(library: LibraryStore? = nil, capture captureController: CaptureController? = nil, captureErrorEvents: AnyPublisher<String?, Never>? = nil,
          captureAttention: (@MainActor (Bool) -> Void)? = nil,
-         apiKeyLoader: @escaping () throws -> String? = { try SecureKeyStore.load() }) {
+         apiKeyLoader: @escaping () throws -> String? = { try SecureKeyStore.load() },
+         providerKeyLoader: ((CloudProvider) throws -> String?)? = nil) {
         self.capture = captureController ?? CaptureController()
         self.captureAttention = captureAttention ?? Self.dockCaptureAttention()
-        self.apiKeyLoader = apiKeyLoader
+        self.providerKeyLoader = providerKeyLoader ?? { provider in
+            provider == .openAI ? try apiKeyLoader() : try SecureKeyStore.load(provider: provider)
+        }
         do {
             let customRoot = ProcessInfo.processInfo.environment["SIFT_LIBRARY_PATH"].map { URL(fileURLWithPath: $0) }
             store = try library ?? LibraryStore(rootURL: customRoot)
-            preferencesRepository = try SiftPreferencesRepository(rootURL: store?.rootURL)
+            if let store { searchIndex = LibrarySearchIndex(rootURL: store.rootURL) }
+            let repository = try SiftPreferencesRepository(rootURL: store?.rootURL)
+            preferencesRepository = repository
             var defaults = SiftPreferences()
             if library == nil, let old = UserDefaults.standard.string(forKey: "recordingLanguage"),
                let value = LocalLanguage(rawValue: old) ?? (["ko,en", "en,ko"].contains(old) ? .mixed : nil) { defaults.language = value }
-            preferences = try preferencesRepository?.load(defaults: defaults) ?? defaults
+            do {
+                let loaded = try repository.loadWithStatus(defaults: defaults)
+                preferenceLoadStatus = loaded.status
+                preferences = loaded.status.isUsable ? loaded.preferences : .recoveryDefaults
+            } catch {
+                preferences = .recoveryDefaults
+                errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage)
+            }
             try reload()
             if library == nil { Task { await recoverInterruptedWork() } }
-        } catch { errorMessage = error.localizedDescription }
+        } catch {
+            if !preferenceLoadStatus.isUsable { preferences = .recoveryDefaults }
+            errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage)
+        }
         localAI = LocalWorkspaceController(modelsDirectory: preferencesRepository?.modelsDirectoryURL)
         localAI.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
         capture.$segments.dropFirst().sink { [weak self] segments in
@@ -181,7 +214,7 @@ final class WorkspaceModel: ObservableObject {
 
     var selectedDocument: RecordingDocument? { documents.first { $0.id == selection } }
     var pendingCloudDocument: RecordingDocument? { documents.first { $0.id == pendingCloudID } }
-    func effectiveModel(for document: RecordingDocument) -> String { document.modelID.isEmpty || document.modelID.hasPrefix("openai_whisper-") ? defaultModel : document.modelID }
+    func effectiveModel(for document: RecordingDocument) -> String { CloudCatalog.preset(id: document.modelID)?.kind == .transcription ? document.modelID : defaultModel }
     func isCloudProcessing(_ id: UUID) -> Bool { cloudTasks[id] != nil }
 
     enum QuitWork { case idle, recording, localProcessing, otherWork }
@@ -190,7 +223,7 @@ final class WorkspaceModel: ObservableObject {
         if recordingID != nil || startingRecording || stoppingRecording || capture.isRecording || pendingRecordingResult != nil {
             return .recording
         }
-        if !cloudTasks.isEmpty || !referenceWork.isEmpty || !busyRecordings.isSubset(of: localTasks.keys) {
+        if !cloudTasks.isEmpty || !pendingCloudSaves.isEmpty || !referenceWork.isEmpty || !busyRecordings.isSubset(of: localTasks.keys) {
             return .otherWork
         }
         return localTasks.isEmpty ? .idle : .localProcessing
@@ -252,7 +285,7 @@ final class WorkspaceModel: ObservableObject {
             documents.append(try store.load(id: id))
             return true
         } catch {
-            errorMessage = "문서를 다시 열지 못했습니다. 원래 위치로 복원한 뒤 저장을 다시 시도해 주세요."
+            errorMessage = preferences.interfaceLanguage.text("문서를 다시 열지 못했습니다. 원래 위치로 복원한 뒤 저장을 다시 시도해 주세요.", "Could not reopen the document. Restore its original location and retry saving.")
             return false
         }
     }
@@ -281,11 +314,12 @@ final class WorkspaceModel: ObservableObject {
                     documents.removeAll { $0.id == id }
                     if selection == id { selection = nil; stopPlayback() }
                 }
-                errorMessage = "저장하지 못했습니다: \(error.localizedDescription)"
+                errorMessage = preferences.interfaceLanguage.text("저장하지 못했습니다: ", "Could not save: ") + error.localizedDescription
                 return false
             }
         } else { mutate(&current); current.updatedAt = Date() }
         documents[index] = current
+        scheduleSearchIndexUpdate(id: id)
         return true
     }
 
@@ -309,7 +343,8 @@ final class WorkspaceModel: ObservableObject {
         var requestedCapture = false
         do {
             let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            var document = RecordingDocument(title: name.isEmpty ? "새 녹음 · \(Date().formatted(date: .abbreviated, time: .shortened))" : name)
+            let date = Date().formatted(.dateTime.year().month().day().hour().minute().locale(preferences.interfaceLanguage.locale))
+            var document = RecordingDocument(title: name.isEmpty ? preferences.interfaceLanguage.text("새 녹음 · \(date)", "New recording · \(date)") : name)
             document.status = .recording
             let frozen = preferences
             recordingPreferences = frozen
@@ -319,6 +354,7 @@ final class WorkspaceModel: ObservableObject {
             if case .category(let id) = filter { document.categoryID = id }
             try store.save(document)
             documents.insert(document, at: 0)
+            scheduleSearchIndexUpdate(id: document.id)
             recordingID = document.id
             selection = document.id
             filter = .all
@@ -409,9 +445,10 @@ final class WorkspaceModel: ObservableObject {
         pendingRecordingResult = nil
         recordingNeedsSave = false
         recordingID = nil
-        Self.hasActiveWork = !busyRecordings.isEmpty
+        scheduleSearchIndexUpdate(id: id)
+        Self.hasActiveWork = !busyRecordings.isEmpty || !pendingCloudSaves.isEmpty
         errorMessage = failure
-        if failure == nil { activityMessage = "원본을 저장했습니다. 남은 전사를 정리합니다." }
+        if failure == nil { activityMessage = preferences.interfaceLanguage.text("원본을 저장했습니다. 남은 전사를 정리합니다.", "Original audio saved. Finishing the remaining transcript.") }
         if let completedPreferences { finishLocalProcessing(id: id, preferences: completedPreferences, finalizeFrom: finalizeFrom) }
         return true
     }
@@ -421,7 +458,17 @@ final class WorkspaceModel: ObservableObject {
         guard !name.isEmpty else { return }
         let category = RecordingCategory(name: name)
         do { try store?.saveCategories(categories + [category]); categories.append(category) }
-        catch { errorMessage = error.localizedDescription }
+        catch { errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
+    }
+
+    @discardableResult
+    func renameCategory(id: UUID, name: String) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let index = categories.firstIndex(where: { $0.id == id }), let store else { return false }
+        var updated = categories
+        updated[index].name = name
+        do { try store.saveCategories(updated); categories = updated; return true }
+        catch { errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage); return false }
     }
 
     func removeCategory(_ category: RecordingCategory) {
@@ -431,7 +478,7 @@ final class WorkspaceModel: ObservableObject {
             categories = remaining
             for document in documents where document.categoryID == category.id { patch(id: document.id) { $0.categoryID = nil } }
             if filter == .category(category.id) { filter = .all }
-        } catch { errorMessage = error.localizedDescription }
+        } catch { errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
     }
 
     func deleteRecording(_ id: UUID) {
@@ -440,93 +487,12 @@ final class WorkspaceModel: ObservableObject {
             try store?.delete(id: id)
             DocumentTextWriter.shared.discard(id)
             documents.removeAll { $0.id == id }
+            pendingCloudSaves[id] = nil
+            pendingCloudTitles[id] = nil
+            scheduleSearchIndexDeletion(id: id)
             if selection == id { selection = nil; stopPlayback() }
-        } catch { errorMessage = error.localizedDescription }
+        } catch { errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
     }
-
-    func requestCloud(_ action: CloudAction) {
-        guard let document = selectedDocument, document.id != recordingID, !busyRecordings.contains(document.id), document.status != .recording, document.status != .processing else { return }
-        pendingCloudID = document.id
-        pendingCloudAction = action
-        useReferenceContext = false
-        showCloudConsent = true
-    }
-
-    private func performCloudAction(_ approved: ApprovedCloudRequest) async {
-        let document = approved.document
-        let id = document.id
-        guard id != recordingID, !busyRecordings.contains(id), documents.contains(where: { $0.id == id }), let store else { return }
-        let key: String
-        do {
-            guard let savedKey = try apiKeyLoader(), !savedKey.isEmpty else {
-                errorMessage = "설정에서 OpenAI API 키를 먼저 저장해 주세요. 키는 macOS 키체인에 보관됩니다."
-                return
-            }
-            key = savedKey
-        } catch { errorMessage = "키체인에서 API 키를 읽지 못했습니다: \(error.localizedDescription)"; return }
-        busyRecordings.insert(id)
-        Self.hasActiveWork = true
-        let action = approved.action
-        let effectiveModel = approved.modelID
-        let mayIncludeContext = action == .summarize || effectiveModel != "gpt-4o-transcribe-diarize"
-        let context = approved.includeReferences && mayIncludeContext ? String(document.attachments.map(\.extractedText).joined(separator: "\n\n").prefix(12000)) : ""
-        defer {
-            busyRecordings.remove(id)
-            cloudTasks[id] = nil
-            Self.hasActiveWork = recordingID != nil || !busyRecordings.isEmpty
-        }
-        guard patch(id: id, { $0.status = .processing; $0.lastError = nil }) else { return }
-        do {
-            let service = TranscriptionService()
-            switch action {
-            case .transcribe:
-                guard let audio = document.audioFiles.first(where: { $0.source == .mixed }) ?? document.audioFiles.first else {
-                    throw SiftUIError.message("전사할 오디오가 없습니다.")
-                }
-                let url = try store.audioURL(recordingID: id, asset: audio)
-                let configuration = TranscriptionConfiguration(modelID: effectiveModel, language: document.language, context: context, apiKey: key)
-                let result = try await service.transcribeDetailed(audioURL: url, configuration: configuration)
-                guard !result.segments.isEmpty || !result.contextualSegments.isEmpty else { throw SiftUIError.message("음성을 찾지 못했습니다. 원본은 보관되어 있습니다.") }
-                // Load the latest in-memory document to preserve notes and metadata edited during upload.
-                patch(id: id) {
-                    $0.applyFinalTranscript(result.segments)
-                    if !result.segments.isEmpty && !result.isPartial { $0.pendingLocalFinalizationFrom = nil }
-                    $0.contextualSegments = result.contextualSegments
-                    for warning in result.warnings { $0.addTranscriptionWarning(warning) }
-                    $0.status = result.isPartial ? .failed : .ready
-                    $0.lastError = result.isPartial ? "일부 구간만 처리되었습니다. 경고를 확인하고 필요한 경우 다시 실행하세요." : nil
-                }
-                activityMessage = result.isPartial ? nil : "고정밀 전사를 저장했습니다. 중요한 이름과 숫자는 원음과 함께 확인하세요."
-            case .summarize:
-                let summary = try await service.summarize(segments: document.displaySegments, context: context, apiKey: key)
-                patch(id: id) { $0.summary = summary; $0.status = .ready; $0.lastError = nil }
-                if selection == id { tab = .summary }
-            }
-        } catch {
-            let message = Task.isCancelled ? "전사·요약 작업을 취소했습니다. 기존 녹음과 전사는 보관되어 있습니다." : error.localizedDescription
-            patch(id: id) { $0.status = document.status == .ready ? .ready : .failed; $0.lastError = message }
-            errorMessage = message
-        }
-    }
-
-    @discardableResult
-    func launchCloudAction() -> Task<Void, Never>? {
-        guard let document = pendingCloudDocument, cloudTasks[document.id] == nil, !busyRecordings.contains(document.id) else { return nil }
-        let id = document.id
-        let approved = ApprovedCloudRequest(document: document, action: pendingCloudAction,
-                                            modelID: effectiveModel(for: document), includeReferences: useReferenceContext)
-        dismissCloudConsent()
-        let task = Task {
-            defer { self.cloudTasks[id] = nil }
-            await self.performCloudAction(approved)
-        }
-        cloudTasks[id] = task
-        return task
-    }
-
-    func dismissCloudConsent() { showCloudConsent = false; pendingCloudID = nil; useReferenceContext = false }
-
-    func cancelCloudAction(id: UUID) { cloudTasks[id]?.cancel() }
 
     func recoverInterruptedWork() async {
         guard let store else { return }
@@ -581,7 +547,7 @@ final class WorkspaceModel: ObservableObject {
             do {
                 let asset = AVURLAsset(url: url)
                 let duration = try await asset.load(.duration).seconds
-                guard duration.isFinite, duration > 0 else { throw SiftUIError.message("읽을 수 있는 오디오가 아닙니다.") }
+                guard duration.isFinite, duration > 0 else { throw SiftUIError.message(preferences.interfaceLanguage.text("읽을 수 있는 오디오가 아닙니다.", "This audio file could not be read.")) }
                 var document = RecordingDocument(title: url.deletingPathExtension().lastPathComponent)
                 document.duration = duration
                 document.status = .ready
@@ -596,11 +562,12 @@ final class WorkspaceModel: ObservableObject {
                 document.audioFiles = [AudioAsset(relativePath: filename, source: .imported, duration: duration)]
                 try store.save(document)
                 documents.insert(document, at: 0)
+                scheduleSearchIndexUpdate(id: document.id)
                 selection = document.id
                 filter = .all
             } catch {
                 if let createdID { try? store.delete(id: createdID) }
-                errorMessage = error.localizedDescription
+                errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage)
             }
         }
     }
@@ -625,7 +592,7 @@ final class WorkspaceModel: ObservableObject {
             for url in urls {
                 do {
                     let size = (try url.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
-                    guard size <= 30 * 1024 * 1024 else { throw SiftUIError.message("자료 파일은 30 MB 이하로 첨부해 주세요.") }
+                    guard size <= 30 * 1024 * 1024 else { throw SiftUIError.message(preferences.interfaceLanguage.text("자료 파일은 30 MB 이하로 첨부해 주세요.", "Attachments must be 30 MB or smaller.")) }
                     let text = try await Task.detached(priority: .utility) { try ReferenceExtractor.extract(url: url) }.value
                     let directory = try store.directory(for: id).appendingPathComponent("references", isDirectory: true)
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -643,7 +610,7 @@ final class WorkspaceModel: ObservableObject {
         guard let store else { return }
         do {
             try playback.load(url: store.audioURL(recordingID: document.id, asset: asset), assetID: asset.id)
-        } catch { errorMessage = error.localizedDescription }
+        } catch { errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
     }
 
     func play(document: RecordingDocument, at time: Double? = nil) {
@@ -673,9 +640,10 @@ final class WorkspaceModel: ObservableObject {
         panel.nameFieldStringValue = document.title + ".md"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let transcript = document.exportTranscript()
-        let text = "# \(document.title)\n\n\(document.summary)\n\n## 전사\n\n\(transcript)\n\n## 메모\n\n\(document.notes)\n"
+        let language = preferences.interfaceLanguage
+        let text = "# \(document.title)\n\n\(document.summary)\n\n## \(language.text("전사", "Transcript"))\n\n\(transcript)\n\n## \(language.text("메모", "Notes"))\n\n\(document.notes)\n"
         do { try text.write(to: url, atomically: true, encoding: .utf8) }
-        catch { errorMessage = error.localizedDescription }
+        catch { errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
     }
 }
 

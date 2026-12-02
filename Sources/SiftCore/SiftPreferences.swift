@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public enum LocalEngineChoice: String, Codable, CaseIterable, Sendable { case whisperKit }
 public enum LocalQuality: String, Codable, CaseIterable, Sendable { case fast, balanced, quality }
@@ -92,6 +93,10 @@ public struct SiftPreferences: Hashable, Codable, Sendable {
     public var autoTitle = true
     public var summaryModelID = "automatic"
     public var diarizationEnabled = true
+    public var interfaceLanguage: InterfaceLanguage = .ko
+    public var cloud = CloudPreferences()
+    public var mcpEnabled = false
+    public var mcpAllowAudio = false
 
     public init() {}
 
@@ -108,9 +113,20 @@ public struct SiftPreferences: Hashable, Codable, Sendable {
         autoTitle = try fields.decodeIfPresent(Bool.self, forKey: .autoTitle) ?? autoTitle
         summaryModelID = try fields.decodeIfPresent(String.self, forKey: .summaryModelID) ?? summaryModelID
         diarizationEnabled = try fields.decodeIfPresent(Bool.self, forKey: .diarizationEnabled) ?? diarizationEnabled
+        interfaceLanguage = try fields.decodeIfPresent(InterfaceLanguage.self, forKey: .interfaceLanguage) ?? interfaceLanguage
+        cloud = try fields.decodeIfPresent(CloudPreferences.self, forKey: .cloud) ?? cloud
+        mcpEnabled = try fields.decodeIfPresent(Bool.self, forKey: .mcpEnabled) ?? mcpEnabled
+        mcpAllowAudio = try fields.decodeIfPresent(Bool.self, forKey: .mcpAllowAudio) ?? mcpAllowAudio
     }
 
     public var shouldSummarizeAfterStop: Bool { autoSummary && summaryAfterStop }
+
+    public static var recoveryDefaults: Self {
+        var settings = Self()
+        settings.cloud.monthlyBudgetUSD = 0
+        settings.cloud.stopAtBudget = true
+        return settings
+    }
 
     public func recommendedModel(in catalog: [LocalModelDescriptor] = LocalModelDescriptor.catalog,
                                  hardware: HardwareProfile = .current) -> LocalModelDescriptor? {
@@ -133,6 +149,7 @@ public struct SiftPreferences: Hashable, Codable, Sendable {
     private func supportsLanguage(_ model: LocalModelDescriptor) -> Bool { model.isMultilingual || language == .en }
 
     fileprivate var isValid: Bool {
+        guard cloud.isValid else { return false }
         guard captureSource != .imported, ["automatic", "compact", "balanced"].contains(summaryModelID) else { return false }
         if case let .manual(id) = modelSelection {
             return !id.isEmpty && id.utf8.count <= 255 && id.utf8.allSatisfy {
@@ -143,15 +160,21 @@ public struct SiftPreferences: Hashable, Codable, Sendable {
     }
 }
 
-public enum PreferenceLoadStatus: Equatable, Sendable { case missing, saved, malformed, newerVersion }
+public enum PreferenceLoadStatus: Equatable, Sendable {
+    case missing, saved, malformed, newerVersion, unavailable
+
+    public var isUsable: Bool { self == .missing || self == .saved }
+}
 
 public enum PreferenceStorageError: LocalizedError {
-    case newerVersion, invalidSettings
+    case newerVersion, invalidSettings, malformed, recoveryNotNeeded
 
     public var errorDescription: String? {
         switch self {
         case .newerVersion: return "A newer Sift version saved these preferences."
         case .invalidSettings: return "These recording preferences contain an invalid value."
+        case .malformed: return "The saved settings need recovery."
+        case .recoveryNotNeeded: return "The settings have changed. Recheck them before recovery."
         }
     }
 }
@@ -185,14 +208,44 @@ public struct SiftPreferencesRepository: Sendable {
         let data = try JSONEncoder().encode(FileContents(version: Self.currentVersion, preferences: preferences))
         let root = try LibraryDirectory.openRoot(rootURL, create: true)
         try root.withLock(exclusive: true) {
-            guard try read(root, defaults: preferences).status != .newerVersion else { throw PreferenceStorageError.newerVersion }
+            switch try read(root, defaults: preferences).status {
+            case .newerVersion: throw PreferenceStorageError.newerVersion
+            case .malformed, .unavailable: throw PreferenceStorageError.malformed
+            case .missing, .saved: break
+            }
             try root.replace(Self.filename, with: data)
+        }
+    }
+
+    /// Re-check under the same lock as ordinary saves. A failed or interrupted
+    /// replacement leaves either the original in place or a byte-for-byte backup.
+    @discardableResult public func recoverMalformed() throws -> URL {
+        let root = try LibraryDirectory.openRoot(rootURL, create: false)
+        return try root.withLock(exclusive: true) {
+            let raw = try root.read(Self.filename, maximum: 64 * 1024)
+            let status = try decode(raw, defaults: .recoveryDefaults).status
+            guard status != .newerVersion else { throw PreferenceStorageError.newerVersion }
+            guard status == .malformed else { throw PreferenceStorageError.recoveryNotNeeded }
+            let digest = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
+            let backup = "preferences-backup-\(digest).json"
+            if try root.info(backup) == nil {
+                try root.replace(backup, with: raw)
+            } else {
+                guard try root.read(backup, maximum: 64 * 1024) == raw else { throw PreferenceStorageError.invalidSettings }
+            }
+            let reset = try JSONEncoder().encode(FileContents(version: Self.currentVersion, preferences: .recoveryDefaults))
+            try root.replace(Self.filename, with: reset)
+            return rootURL.appendingPathComponent(backup)
         }
     }
 
     private func read(_ root: LibraryDirectory, defaults: SiftPreferences) throws -> (preferences: SiftPreferences, status: PreferenceLoadStatus) {
         guard try root.info(Self.filename) != nil else { return (defaults, .missing) }
         let data = try root.read(Self.filename, maximum: 64 * 1024)
+        return try decode(data, defaults: defaults)
+    }
+
+    private func decode(_ data: Data, defaults: SiftPreferences) throws -> (preferences: SiftPreferences, status: PreferenceLoadStatus) {
         do {
             let decoder = JSONDecoder()
             let header = try decoder.decode(Header.self, from: data)

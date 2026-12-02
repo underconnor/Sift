@@ -26,6 +26,14 @@ For Claude Desktop or another JSON-configured client:
 
 An alternate library can be selected with `--library /absolute/path` or `SIFT_LIBRARY_PATH`. The default is `~/Library/Application Support/Sift`. Opening an empty library for reading does not create files. Restart or reconnect the client after adding the server.
 
+## Access settings
+
+On a fresh install, MCP access and original audio access are both off. In **Settings → MCP**, enable MCP to let a client read recording metadata and text. Enable original audio access separately if the client needs audio paths or audio resources. The helper honors each explicitly saved switch. Older settings files that omit either switch keep that permission off.
+
+The helper checks the settings file on each discovery or data request. Turning off MCP clears tool and resource listings and rejects reads, including previously discovered resource URIs. Turning off original audio access hides the audio tool and resources and rejects previously discovered audio URIs. If the settings file is absent, unreadable, damaged or newer than the installed app, the helper rejects discovery and data requests. A connected client can still initialize and ping. Copies already read by a client remain with that client.
+
+After updating the app, restart or reconnect an existing client so it launches the new bundled helper. The Settings page provides configuration for Codex, Claude Code and Claude Desktop with the current executable and library paths.
+
 ## Tools
 
 | Tool | Inputs | Result |

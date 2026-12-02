@@ -55,8 +55,9 @@ final class DocumentTextWriter {
 }
 
 enum SiftTypography {
-    static let sidebar = Font.system(size: 13)
-    static let body = Font.system(size: 14)
+    static let sidebar = Font.system(size: 14)
+    static let body = Font.system(size: 15)
+    static let secondary = Font.system(size: 13)
     static let title = Font.system(size: 23, weight: .semibold)
 }
 
@@ -71,13 +72,26 @@ extension View {
 struct SidebarLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 8) {
-            configuration.icon.font(.system(size: 14, weight: .semibold)).frame(width: 17)
+            configuration.icon.font(.system(size: 15, weight: .medium)).frame(width: 17)
             configuration.title
         }
     }
 }
 
+extension DocumentTab {
+    func title(in language: InterfaceLanguage) -> String {
+        switch self {
+        case .transcript: language.text(rawValue, "Transcript")
+        case .summary: language.text(rawValue, "Summary")
+        case .notes: language.text(rawValue, "Notes")
+        case .references: language.text(rawValue, "References")
+        case .context: language.text(rawValue, "Term review")
+        }
+    }
+}
+
 struct DocumentNavigation: View {
+    @Environment(\.interfaceLanguage) private var language
     @Binding var selection: DocumentTab
     let searching: Bool
     let showsContext: Bool
@@ -98,8 +112,8 @@ struct DocumentNavigation: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(searching ? .primary : .secondary)
-                .accessibilityLabel(searching ? "전사 검색 닫기" : "이 녹음에서 찾기")
-                .help("이 녹음에서 찾기 (⌥⌘F)")
+                .accessibilityLabel(searching ? language.text("전사 검색 닫기", "Close transcript search") : language.text("이 녹음에서 찾기", "Find in recording"))
+                .help(language.text("이 녹음에서 찾기 (⌥⌘F)", "Find in recording (⌥⌘F)"))
                 .keyboardShortcut("f", modifiers: [.command, .option])
             }
         }
@@ -111,8 +125,8 @@ struct DocumentNavigation: View {
         HStack(spacing: 16) {
             ForEach(DocumentTab.allCases.filter { $0 != .context || showsContext || selection == .context }, id: \.self) { tab in
                 Button { selection = tab } label: {
-                    Text(tab.rawValue)
-                        .font(.body.weight(selection == tab ? .semibold : .regular))
+                    Text(tab.title(in: language))
+                        .font(SiftTypography.sidebar.weight(selection == tab ? .semibold : .regular))
                         .foregroundStyle(selection == tab ? .primary : .secondary)
                         .fixedSize()
                         .padding(.vertical, 9)
@@ -126,11 +140,13 @@ struct DocumentNavigation: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("녹음 문서 탐색")
+        .accessibilityLabel(language.text("녹음 문서 탐색", "Recording sections"))
     }
 }
 
 struct TranscriptPassage: View {
+    @Environment(\.interfaceLanguage) private var language
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let segment: TranscriptSegment
     let query: String
     let isRecording: Bool
@@ -145,28 +161,28 @@ struct TranscriptPassage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
-                if let speaker = segment.visibleSpeaker {
-                    Text(speaker).font(.callout.weight(.semibold))
+                if let speaker = segment.visibleSpeaker(in: language) {
+                    Text(speaker).font(SiftTypography.secondary.weight(.semibold))
                         .lineLimit(1).truncationMode(.middle)
                         .contextMenu { if segment.speakerID != nil { renameButton } }
                 }
                 Button(durationLabel(segment.start), action: play)
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .font(SiftTypography.secondary.monospacedDigit()).foregroundStyle(.secondary)
                     .buttonStyle(.plain).disabled(!canPlay)
-                    .accessibilityLabel("\(durationLabel(segment.start))부터 재생")
-                    .help("이 시점부터 재생")
-                if !segment.isFinal { Text(isRecording ? "인식 중" : "실시간 자막 · 미확정").font(.caption).foregroundStyle(.secondary) }
-                else if segment.origin == .edited { Text("수정됨").font(.caption).foregroundStyle(.secondary) }
-                else if segment.origin == .live { Text("실시간 자막").font(.caption).foregroundStyle(.secondary) }
+                    .accessibilityLabel(language.text("\(durationLabel(segment.start))부터 재생", "Play from \(durationLabel(segment.start))"))
+                    .help(language.text("이 시점부터 재생", "Play from here"))
+                if !segment.isFinal { Text(isRecording ? language.text("인식 중", "Listening") : language.text("실시간 자막 · 미확정", "Live caption · provisional")).font(SiftTypography.secondary).foregroundStyle(.secondary) }
+                else if segment.origin == .edited { Text(language.text("수정됨", "Edited")).font(SiftTypography.secondary).foregroundStyle(.secondary) }
+                else if segment.origin == .live { Text(language.text("실시간 자막", "Live caption")).font(SiftTypography.secondary).foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
                 Menu {
                     editButton
                     if segment.speakerID != nil { renameButton }
-                    if let inspect { Button("원래 발화 보기…", systemImage: "clock.arrow.circlepath", action: inspect) }
+                    if let inspect { Button(language.text("원래 발화 보기…", "View original passage…"), systemImage: "clock.arrow.circlepath", action: inspect) }
                 } label: { Image(systemName: "ellipsis").fontWeight(.semibold).frame(width: 26, height: 22) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .foregroundStyle(.secondary).accessibilityLabel("\(durationLabel(segment.start)) 발화 작업")
-                .help("발화 작업")
+                .foregroundStyle(.secondary).accessibilityLabel(language.text("\(durationLabel(segment.start)) 발화 작업", "Passage actions at \(durationLabel(segment.start))"))
+                .help(language.text("발화 작업", "Passage actions"))
             }
             Text(highlightedText)
                 .font(SiftTypography.body).lineSpacing(4)
@@ -174,22 +190,23 @@ struct TranscriptPassage: View {
                 .foregroundStyle(segment.isFinal ? .primary : .secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .contextMenu { editButton }
-                .help(segment.origin == .edited ? "수정한 전사" : (segment.origin == .live ? "실시간 자막" : "최종 전사"))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: segment.isFinal)
+                .help(segment.origin == .edited ? language.text("수정한 전사", "Edited transcript") : (segment.origin == .live ? language.text("실시간 자막", "Live caption") : language.text("최종 전사", "Final transcript")))
         }
         .overlay(alignment: .leading) {
             if isPlaying {
                 Capsule().fill(.tint).frame(width: 2).offset(x: -11).accessibilityHidden(true)
             }
         }
-        .accessibilityValue(isPlaying ? "현재 재생 중" : "")
+        .accessibilityValue(isPlaying ? language.text("현재 재생 중", "Now playing") : "")
     }
 
     private var editButton: some View {
-        Button("전사 수정…", systemImage: "pencil", action: edit).disabled(!canEdit)
+        Button(language.text("전사 수정…", "Edit passage…"), systemImage: "pencil", action: edit).disabled(!canEdit)
     }
 
     private var renameButton: some View {
-        Button("화자 이름 바꾸기…", systemImage: "person", action: rename).disabled(!canEdit)
+        Button(language.text("화자 이름 바꾸기…", "Rename speaker…"), systemImage: "person", action: rename).disabled(!canEdit)
     }
 
     private var highlightedText: AttributedString {
@@ -207,10 +224,20 @@ struct TranscriptPassage: View {
 }
 
 extension TranscriptSegment {
-    var visibleSpeaker: String? {
+    var visibleSpeaker: String? { visibleSpeaker(in: .ko) }
+
+    func visibleSpeaker(in language: InterfaceLanguage) -> String? {
         let trimmed = speakerName?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let speakerID, speakerID.hasPrefix("local-"), let suffix = speakerID.split(separator: "-").last,
-           trimmed == "화자 \(suffix)" { return "추정 화자 \(suffix)" }
+           trimmed == "화자 \(suffix)" { return language.text("추정 화자 \(suffix)", "Estimated speaker \(suffix)") }
+        if let speakerID, speakerID.hasPrefix("part-"),
+           let separator = speakerID.firstIndex(of: ":") {
+            let part = String(speakerID[speakerID.index(speakerID.startIndex, offsetBy: 5)..<separator])
+            let speaker = String(speakerID[speakerID.index(after: separator)...])
+            if trimmed == "구간 \(part) · 화자 \(speaker)" {
+                return language.text("구간 \(part) · 화자 \(speaker)", "Part \(part) · Speaker \(speaker)")
+            }
+        }
         return (trimmed?.isEmpty == false ? trimmed : speakerID)
     }
 }

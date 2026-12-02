@@ -1,407 +1,225 @@
 import SwiftUI
 import SiftCore
-import SiftTranscription
-import SiftSummary
-import SiftSpeakers
-
-let transcriptionModels: [(id: String, title: String, description: String)] = [
-    ("sift-dual-pass", "정밀 검토 · 화자 + 용어", "화자 전사 + GPT Transcribe 재검토 · 오디오를 두 번 전송"),
-    ("gpt-transcribe", "최신 전사 · 용어 참고", "GPT Transcribe · 문맥 지원, 구간 단위 시간, 화자 분리 없음"),
-    ("gpt-4o-transcribe-diarize", "고품질 · 화자 분리", "GPT-4o Transcribe Diarize · 화자와 타임스탬프"),
-    ("gpt-4o-transcribe", "고품질 · 문맥 반영", "GPT-4o Transcribe · 자료의 전문 용어 참고"),
-    ("gpt-4o-mini-transcribe", "빠르고 경제적으로", "GPT-4o Mini Transcribe · 문맥 반영"),
-    ("whisper-1", "Whisper", "Whisper · 구간별 타임스탬프")
-]
 
 enum SettingsPage: String, CaseIterable {
     static let defaultsKey = "sift.settings.page"
-    case recording = "녹음", models = "전사 모델", summary = "요약", storage = "저장 공간", connections = "외부 연결"
+    case general = "일반", recording = "녹음", models = "전사 모델", speakers = "화자 구분"
+    case summary = "요약", connections = "외부 연결", mcp = "MCP", search = "검색", storage = "저장 공간"
+
+    func title(in language: InterfaceLanguage) -> String {
+        switch self {
+        case .general: language.text("일반", "General")
+        case .recording: language.text("녹음", "Recording")
+        case .models: language.text("전사 모델", "Transcription models")
+        case .speakers: language.text("화자 구분", "Speakers")
+        case .summary: language.text("요약", "Summaries")
+        case .connections: language.text("API 연결 및 요금", "API & usage")
+        case .mcp: "MCP"
+        case .search: language.text("검색 인덱스", "Search index")
+        case .storage: language.text("저장 공간", "Storage")
+        }
+    }
+
     var symbol: String {
         switch self {
-        case .recording: return "mic"
-        case .models: return "waveform"
-        case .summary: return "text.alignleft"
-        case .storage: return "internaldrive"
-        case .connections: return "link"
+        case .general: "gearshape"
+        case .recording: "mic"
+        case .models: "waveform"
+        case .speakers: "person.2"
+        case .summary: "text.alignleft"
+        case .connections: "key.horizontal"
+        case .mcp: "puzzlepiece.extension"
+        case .search: "magnifyingglass"
+        case .storage: "internaldrive"
         }
     }
 }
 
 struct SettingsView: View {
     @EnvironmentObject private var model: WorkspaceModel
-    @AppStorage(SettingsPage.defaultsKey) private var page: SettingsPage = .recording
-    @State private var key = ""
-    @State private var keyMessage: String?
-
-    private var catalog: [LocalModelDescriptor] { LocalModelDescriptor.catalog }
-    private var selectedSummary: LocalSummaryModel {
-        LocalSummaryModel(rawValue: model.preferences.summaryModelID) ?? .recommended
-    }
-    private var automatic: Bool {
-        if case .automatic = model.preferences.modelSelection { return true }
-        return false
-    }
+    @Environment(\.interfaceLanguage) private var language
+    @AppStorage(SettingsPage.defaultsKey) private var page: SettingsPage = .general
+    @State private var confirmSettingsRecovery = false
 
     var body: some View {
         HStack(spacing: 0) {
-            List(SettingsPage.allCases, id: \.self, selection: Binding<SettingsPage?>(get: { page }, set: { if let value = $0 { page = value } })) { item in
-                Label(item.rawValue, systemImage: item.symbol).labelStyle(SidebarLabelStyle()).font(SiftTypography.sidebar).tag(item)
-            }.listStyle(.sidebar).frame(width: 150)
+            SettingsNavigation(page: $page)
             Divider()
             VStack(alignment: .leading, spacing: 0) {
-                Text(page.rawValue).font(.system(size: 19, weight: .semibold))
+                Text(page.title(in: language)).font(SiftTypography.title)
+                    .accessibilityAddTraits(.isHeader)
                     .padding(.horizontal, 28).padding(.top, 24)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
+                        if let message = model.settingsIntegrityMessage {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label(message, systemImage: "exclamationmark.triangle")
+                                    .font(SiftTypography.secondary)
+                                HStack {
+                                    if model.preferenceLoadStatus == .malformed {
+                                        Button(language.text("백업하고 복구…", "Back Up and Reset…")) { confirmSettingsRecovery = true }
+                                    }
+                                    Button(language.text("설정 다시 확인", "Recheck Settings")) { model.recheckProtectedSettings() }
+                                }
+                            }
+                        }
                         if let error = model.errorMessage {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Label(error, systemImage: "exclamationmark.triangle")
-                                    .font(.callout).textSelection(.enabled)
+                                    .font(SiftTypography.secondary).textSelection(.enabled)
                                 Spacer(minLength: 6)
-                                Button("닫기") { model.errorMessage = nil }
-                                    .buttonStyle(.borderless).accessibilityLabel("오류 안내 닫기")
+                                Button(language.text("닫기", "Dismiss")) { model.errorMessage = nil }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityLabel(language.text("오류 안내 닫기", "Dismiss error"))
                             }
                         }
                         switch page {
+                        case .general: general
                         case .recording: recording
-                        case .models: models
-                        case .summary: summary
+                        case .models: SettingsTranscriptionModels()
+                        case .speakers: SettingsSpeakers()
+                        case .summary: SettingsSummary()
+                        case .connections: SettingsCloud()
+                        case .mcp: SettingsMCP()
+                        case .search: SettingsSearchIndex()
                         case .storage: storage
-                        case .connections: connections
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 28).padding(.vertical, 20)
+                    .padding(.horizontal, 28).padding(.top, 22).padding(.bottom, 28)
                 }
+                .id(page)
             }
         }
-        .tint(.primary).toggleStyle(SettingsSwitchStyle()).labeledContentStyle(SettingsValueStyle())
-        .onChange(of: page, initial: true) { _, new in
-            if new == .connections { model.keyConfigured = (try? SecureKeyStore.load())?.isEmpty == false }
-            else { key = ""; keyMessage = nil }
+        .tint(.primary)
+        .navigationTitle(language.text("Sift 설정", "Sift Settings"))
+        .alert(language.text("설정을 백업하고 복구할까요?", "Back up and reset settings?"), isPresented: $confirmSettingsRecovery) {
+            Button(language.text("취소", "Cancel"), role: .cancel) {}
+            Button(language.text("백업하고 복구", "Back Up and Reset"), role: .destructive) { model.recoverMalformedSettings() }
+        } message: {
+            Text(language.text("라이브러리에 손상된 설정 파일의 사본을 보관합니다. 설정을 초기화하고 월 예산을 0달러로 제한하며, MCP와 원본 오디오 접근을 끕니다. 녹음과 문서는 유지됩니다.",
+                               "Sift will keep a copy of the damaged file in your library and reset preferences. The monthly spending limit will be $0. MCP and original audio access will be off. Your recordings and documents will be kept."))
+        }
+        .onAppear { model.activateLocalModels() }
+    }
+
+    private var general: some View {
+        SettingsSection(title: language.text("앱 언어", "App language"),
+                        detail: language.text("Sift의 메뉴와 버튼에 표시할 언어입니다. 전사 언어는 녹음 설정에서 선택하세요.",
+                                              "Choose the language for Sift’s controls. To change the transcription language, open Recording.")) {
+            VStack(spacing: 2) {
+                ForEach(InterfaceLanguage.allCases, id: \.self) { item in
+                    let title = item == .system ? language.text("시스템 설정 따르기", "Use system language") : item == .ko ? "한국어" : "English"
+                    SettingsChoice(title: title, selected: model.preferences.interfaceLanguage == item) {
+                        model.preferences.interfaceLanguage = item
+                    }
+                }
+            }
         }
     }
 
     private var recording: some View {
-        PreferencesSection {
-            Picker("오디오 입력", selection: $model.preferences.captureSource) {
-                Text("마이크").tag(AudioSource.microphone)
-                Text("시스템 오디오").tag(AudioSource.system)
-                Text("마이크와 시스템 오디오").tag(AudioSource.mixed)
-            }
-            Picker("전사 언어", selection: $model.preferences.language) {
-                Text("한국어").tag(LocalLanguage.ko)
-                Text("English").tag(LocalLanguage.en)
-                Text("한국어와 English · 자동 감지").tag(LocalLanguage.mixed)
-                Text("자동 감지").tag(LocalLanguage.auto)
-            }
-        } footer: {
-            Text("새 녹음은 이 설정으로 바로 시작합니다. 실시간 전사 모델은 이 Mac에서 실행됩니다.")
-        }
-    }
-
-    private var models: some View {
         Group {
-            PreferencesSection("모델 선택") {
-                Toggle("이 Mac에 맞게 선택", isOn: Binding(get: { automatic }, set: { enabled in
-                    if enabled { model.preferences.modelSelection = .automatic }
-                    else if let id = model.selectedLocalModel?.id ?? model.recommendedLocalModel?.id ?? catalog.first?.id { model.preferences.modelSelection = .manual(id: id) }
-                }))
-                if automatic {
-                    qualityControl
-                } else {
-                    Picker("수동 모델", selection: Binding(get: {
-                        if case .manual(let id) = model.preferences.modelSelection { return id }
-                        return ""
-                    }, set: { model.preferences.modelSelection = .manual(id: $0) })) {
-                        if case .manual(let id) = model.preferences.modelSelection, !catalog.contains(where: { $0.id == id }) {
-                            Text("이전 선택 · \(id)").tag(id)
-                        }
-                        ForEach(catalog, id: \.id) { Text($0.displayName).tag($0.id) }
-                    }
+            SettingsSection(title: language.text("오디오 입력", "Audio input"),
+                            detail: language.text("다음 녹음부터 이 입력을 사용합니다.", "New recordings use this input.")) {
+                VStack(spacing: 2) {
+                    source(.microphone, language.text("마이크", "Microphone"), "mic")
+                    source(.system, language.text("시스템 오디오", "System audio"), "speaker.wave.2")
+                    source(.mixed, language.text("마이크와 시스템 오디오", "Microphone and system audio"), "waveform")
                 }
-                if let recommended = model.recommendedLocalModel {
-                    LabeledContent("이 Mac의 권장 모델", value: recommended.displayName)
-                    LabeledContent("기기 메모리", value: "\(model.hardwareProfile.memoryGiB) GiB")
+                if model.preferences.captureSource == .mixed {
+                    Text(language.text("스피커 소리가 마이크에도 들어오면 같은 말이 두 번 전사될 수 있습니다. 두 입력을 함께 녹음할 때는 헤드폰을 사용하세요.", "Audio heard by both the microphone and system input can appear twice. Use headphones when recording both sources."))
+                        .font(SiftTypography.secondary).foregroundStyle(.secondary)
                 }
-            }.disabled(model.localDownloadProgress != nil)
-            PreferencesSection("선택한 모델") {
-                if let selected = model.selectedLocalModel {
-                    DownloadModelRow(title: selected.displayName, bytes: selected.downloadSizeBytes, installed: model.localModelInstalled,
-                                     progress: model.localDownloadProgress, download: { model.downloadLocalModel() }, cancel: { model.cancelLocalDownload() })
-                } else {
-                    Text("사용 가능한 모델을 선택하세요.").foregroundStyle(.secondary)
+            }
+            Divider()
+            SettingsSection(title: language.text("전사 언어", "Transcription language"),
+                            detail: language.text("녹음에서 인식할 언어를 선택하세요.", "Choose the language spoken in your recordings.")) {
+                VStack(spacing: 2) {
+                    SettingsChoice(title: "한국어", selected: model.preferences.language == .ko) { model.preferences.language = .ko }
+                    SettingsChoice(title: "English", selected: model.preferences.language == .en) { model.preferences.language = .en }
+                    SettingsChoice(title: language.text("자동 감지", "Detect automatically"),
+                                   detail: language.text("한국어와 영어를 섞어 쓰는 녹음에도 사용할 수 있습니다.", "Use this for recordings that mix Korean and English."),
+                                   selected: [.auto, .mixed].contains(model.preferences.language)) { model.preferences.language = .auto }
                 }
-                if !model.localModelStatus.isEmpty { Text(model.localModelStatus).font(.caption).foregroundStyle(.secondary) }
-            }
-            PreferencesSection {
-                Toggle("녹음 후 화자 구분", isOn: $model.preferences.diarizationEnabled)
-                DownloadModelRow(title: "SpeakerKit", bytes: LocalSpeakerService.downloadBytes, installed: model.speakerModelInstalled,
-                                 progress: model.speakerDownloadProgress, download: { model.downloadSpeakerModel() }, cancel: { model.cancelSpeakerDownload() })
-            } footer: {
-                Text("목소리가 비슷한 구간을 추정해 묶습니다. 전사에서 화자 이름을 수정할 수 있습니다.")
             }
         }
     }
 
-    @ViewBuilder
-    private var qualityControl: some View {
-        let choices = distinctQualityChoices
-        if choices.count > 1 {
-            let selected = choices.firstIndex { $0.model.id == model.recommendedLocalModel?.id } ?? 0
-            VStack(alignment: .leading, spacing: 6) {
-                Text("전사 우선순위").font(.callout)
-                Slider(value: Binding(
-                    get: { Double(selected) },
-                    set: { value in
-                        let index = Int(value.rounded())
-                        if choices.indices.contains(index) { model.preferences.quality = choices[index].quality }
-                    }
-                ), in: 0...Double(choices.count - 1), step: 1)
-                .labelsHidden().frame(maxWidth: .infinity)
-                .accessibilityLabel("전사 우선순위")
-                .accessibilityValue("\(qualityLabel(selected, count: choices.count)), \(choices[selected].model.displayName)")
-                HStack(spacing: 0) {
-                    ForEach(choices.indices, id: \.self) { index in
-                        if index > 0 { Spacer() }
-                        Text(qualityLabel(index, count: choices.count))
-                    }
-                }.font(.caption).foregroundStyle(.secondary)
-            }
+    private func source(_ value: AudioSource, _ title: String, _ icon: String) -> some View {
+        SettingsChoice(title: title, symbol: icon, selected: model.preferences.captureSource == value) {
+            model.preferences.captureSource = value
         }
-    }
-
-    private var distinctQualityChoices: [(quality: LocalQuality, model: LocalModelDescriptor)] {
-        var modelIDs = Set<String>()
-        return LocalQuality.allCases.compactMap { quality in
-            var candidate = model.preferences
-            candidate.quality = quality
-            guard let recommended = candidate.recommendedModel(hardware: model.hardwareProfile),
-                  modelIDs.insert(recommended.id).inserted else { return nil }
-            return (quality, recommended)
-        }
-    }
-
-    private func qualityLabel(_ index: Int, count: Int) -> String {
-        if index == 0 { return "속도 우선" }
-        return index == count - 1 ? "정확도 우선" : "균형"
-    }
-
-    private var summary: some View {
-        Group {
-            PreferencesSection {
-                Toggle("자동 요약 사용", isOn: $model.preferences.autoSummary)
-                Toggle("녹음 종료 직후 실행", isOn: $model.preferences.summaryAfterStop)
-                    .disabled(!model.preferences.autoSummary)
-                Toggle("생성한 제목 적용", isOn: $model.preferences.autoTitle)
-            } footer: {
-                Text(model.preferences.shouldSummarizeAfterStop ? "녹음을 저장한 뒤 요약합니다. 직접 편집한 제목은 유지됩니다." : "녹음 문서에서 요약 생성을 눌러 실행합니다. 직접 편집한 제목은 유지됩니다.")
-            }
-            PreferencesSection("요약 모델") {
-                Picker("로컬 모델", selection: $model.preferences.summaryModelID) {
-                    Text("자동 · \(summaryLabel(.recommended))").tag("automatic")
-                    ForEach(LocalSummaryModel.allCases, id: \.self) { item in
-                        Text(summaryLabel(item)).tag(item.rawValue)
-                    }
-                }.disabled(model.summaryDownloadProgress != nil)
-                DownloadModelRow(title: summaryLabel(selectedSummary), bytes: selectedSummary.downloadBytes, installed: model.summaryModelInstalled,
-                                 progress: model.summaryDownloadProgress, download: { model.downloadSummaryModel() }, cancel: { model.cancelSummaryDownload() })
-            }
-        }
-    }
-
-    private func summaryLabel(_ model: LocalSummaryModel) -> String {
-        model == .compact ? "\(model.displayName) · 핵심 발췌" : model.displayName
     }
 
     private var storage: some View {
-        PreferencesSection("로컬 라이브러리") {
-            LabeledContent("녹음", value: "\(model.documents.count)개")
+        SettingsSection(title: language.text("로컬 라이브러리", "Local library")) {
+            SettingsValue(title: language.text("녹음", "Recordings"), value: String(model.documents.count))
             if let root = model.store?.rootURL {
-                Text(root.path(percentEncoded: false)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                Button("Finder에서 열기") { NSWorkspace.shared.open(root) }
-            }
-        }
-    }
-
-    private var connections: some View {
-        Group {
-            PreferencesSection("OpenAI") {
-                SecureField("OpenAI API 키", text: $key)
-                HStack {
-                    Text(model.keyConfigured ? "키체인에 저장됨" : "저장된 키 없음").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    if model.keyConfigured {
-                        Button("삭제") {
-                            do { try SecureKeyStore.delete(); model.keyConfigured = false; keyMessage = "키를 삭제했습니다." }
-                            catch { keyMessage = error.localizedDescription }
-                        }
-                    }
-                    Button("저장") {
-                        do {
-                            try SecureKeyStore.save(key.trimmingCharacters(in: .whitespacesAndNewlines))
-                            key = ""; model.keyConfigured = true; keyMessage = "키를 저장했습니다."
-                        } catch { keyMessage = error.localizedDescription }
-                    }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                Picker("클라우드 전사 기본값", selection: $model.defaultModel) {
-                    ForEach(transcriptionModels, id: \.id) { Text($0.title).tag($0.id) }
-                }.onChange(of: model.defaultModel) { _, value in UserDefaults.standard.set(value, forKey: "transcriptionModel") }
-                if let keyMessage { Text(keyMessage).font(.caption).foregroundStyle(.secondary) }
-            } footer: {
-                Text("녹음 문서에서 외부 전송을 확인한 경우에만 사용됩니다. API 사용 요금이 발생합니다.")
-            }
-            PreferencesSection {
-                Link(destination: URL(string: "https://github.com/underconnor/Sift/blob/main/docs/mcp.md")!) {
-                    Text("MCP 연결 안내").underline()
-                }.buttonStyle(.plain).foregroundStyle(.primary)
+                Text(root.path(percentEncoded: false)).font(SiftTypography.secondary).foregroundStyle(.secondary).textSelection(.enabled)
+                Button(language.text("Finder에서 열기", "Open in Finder")) { NSWorkspace.shared.open(root) }
             }
         }
     }
 }
 
-private struct SettingsSwitchStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack {
-            configuration.label
-            Spacer(minLength: 16)
-            Toggle(isOn: configuration.$isOn) { configuration.label }
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
-        }
-    }
-}
 
-private struct SettingsValueStyle: LabeledContentStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack {
-            configuration.label
-            Spacer(minLength: 16)
-            configuration.content.foregroundStyle(.secondary)
-        }
-    }
-}
-
-private struct PreferencesSection<Content: View, Footer: View>: View {
-    let title: String?
-    @ViewBuilder let content: Content
-    @ViewBuilder let footer: Footer
-
-    init(_ title: String? = nil, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
-        self.title = title
-        self.content = content()
-        self.footer = footer()
-    }
-
-    init(_ title: String? = nil, @ViewBuilder content: () -> Content) where Footer == EmptyView {
-        self.init(title, content: content) { EmptyView() }
-    }
+private struct SettingsNavigation: View {
+    @Environment(\.interfaceLanguage) private var language
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var page: SettingsPage
+    @FocusState private var focused: SettingsPage?
+    @State private var hovered: SettingsPage?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            if let title {
-                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            }
-            content
-            footer.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-struct ModelDownloadProgress {
-    let fraction: Double
-    var percentage: String { fraction.formatted(.percent.precision(.fractionLength(0))) }
-
-    init(_ value: Double) {
-        fraction = min(1, max(0, value))
-    }
-}
-
-struct DownloadModelRow: View {
-    let title: String
-    let bytes: Int64?
-    let installed: Bool
-    let progress: Double?
-    let download: () -> Void
-    let cancel: (() -> Void)?
-
-    var body: some View {
-        let value = progress.map(ModelDownloadProgress.init)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.body.weight(.medium))
-                    if let bytes { Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).font(.caption).foregroundStyle(.secondary) }
-                }
-                Spacer()
-                if let value {
-                    Text(value.percentage).font(.caption.monospacedDigit())
-                    if let cancel {
-                        Button("취소", action: cancel)
-                            .accessibilityLabel("\(title) 다운로드 취소")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(SettingsPage.allCases, id: \.self) { item in
+                    let selected = item == page
+                    Button {
+                        page = item
+                        focused = item
+                    } label: {
+                        Label(item.title(in: language), systemImage: item.symbol)
+                            .labelStyle(SidebarLabelStyle())
+                            .font(SiftTypography.sidebar.weight(selected ? .semibold : .regular))
+                            .multilineTextAlignment(.leading)
+                            .padding(.horizontal, 9).padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                            .background(Color.primary.opacity(selected ? 0.09 : hovered == item ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
                     }
-                } else if installed {
-                    Label("설치됨", systemImage: "checkmark.circle").font(.callout).foregroundStyle(.secondary)
-                } else {
-                    Button("다운로드", action: download)
+                    .buttonStyle(.plain).focusable().focused($focused, equals: item).focusEffectDisabled()
+                    .onKeyPress(.downArrow) { movePage(by: 1); return .handled }
+                    .onKeyPress(.upArrow) { movePage(by: -1); return .handled }
+                    .overlay { if focused == item { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.5), lineWidth: 1.5) } }
+                    .onHover { inside in
+                        if inside { hovered = item } else if hovered == item { hovered = nil }
+                    }
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            if let value {
-                ProgressView(value: value.fraction)
-                    .accessibilityLabel("\(title) 다운로드").accessibilityValue(value.percentage)
+            .padding(.horizontal, 8).padding(.vertical, 15)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: page)
+        }
+        .frame(width: 194).background(.primary.opacity(0.035))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(language.text("설정 항목", "Settings sections"))
+        .onMoveCommand { direction in
+            switch direction {
+            case .up: movePage(by: -1)
+            case .down: movePage(by: 1)
+            default: break
             }
         }
     }
-}
 
-struct CloudConsentView: View {
-    @EnvironmentObject private var model: WorkspaceModel
-    @Environment(\.dismiss) private var dismiss
-    private var isTranscription: Bool { model.pendingCloudAction == .transcribe }
-    private var document: RecordingDocument? { model.pendingCloudDocument }
-    private var selectedModel: String { document.map { model.effectiveModel(for: $0) } ?? model.defaultModel }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 21) {
-            Label(isTranscription ? "고정밀 전사" : "요약 만들기", systemImage: "arrow.up.doc").font(.title2.weight(.semibold))
-            Text(isTranscription ? "이 녹음의 오디오를 OpenAI에 전송합니다." : "이 녹음의 전사 텍스트를 OpenAI에 전송합니다.")
-                .font(.body)
-            if let document {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(document.title).font(.headline)
-                    Label(durationLabel(document.duration), systemImage: "clock").font(.caption).foregroundStyle(.secondary)
-                }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
-                if isTranscription {
-                    Picker("전사 모델", selection: Binding(get: { model.effectiveModel(for: document) }, set: { value in
-                        model.patch(id: document.id) { $0.modelID = value }
-                        if value == "gpt-4o-transcribe-diarize" { model.useReferenceContext = false }
-                    })) {
-                        ForEach(transcriptionModels, id: \.id) { Text($0.title).tag($0.id) }
-                    }
-                    Text(transcriptionModels.first(where: { $0.id == selectedModel })?.description ?? selectedModel).font(.caption).foregroundStyle(.secondary)
-                }
-                if !document.attachments.isEmpty {
-                    Toggle("첨부 자료의 추출 텍스트도 함께 전송", isOn: $model.useReferenceContext)
-                        .disabled(isTranscription && selectedModel == "gpt-4o-transcribe-diarize")
-                    Text("자료 \(document.attachments.count)개 · 최대 12,000자. 참고 용어에 사용되며 원본 파일은 전송하지 않습니다.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if isTranscription && selectedModel == "gpt-4o-transcribe-diarize" {
-                Text("화자 분리 모델은 자료 기반 프롬프트를 지원하지 않습니다. 자료의 용어를 반영하려면 ‘고품질 · 문맥 반영’을 선택하세요. 긴 녹음의 화자 번호는 구간마다 달라질 수 있습니다.")
-                    .font(.caption).foregroundStyle(.secondary).lineSpacing(3)
-            }
-            if isTranscription && selectedModel == "sift-dual-pass" {
-                Text("정밀 검토는 같은 오디오를 화자 모델과 최신 전사 모델에 각각 전송해 비용이 두 번 발생합니다. 용어 참고 전사는 별도로 표시되며 원래 발언이나 화자에 자동으로 덮어쓰지 않습니다.")
-                    .font(.caption).foregroundStyle(.secondary).lineSpacing(3)
-            }
-            Text("API 사용 요금이 발생합니다. 원본 오디오와 메모는 Mac에 보관됩니다.")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button("취소") { model.dismissCloudConsent(); dismiss() }
-                Spacer()
-                Button("전송하고 실행") { model.launchCloudAction() }
-                    .buttonStyle(.bordered).keyboardShortcut(.defaultAction)
-            }
-        }.padding(30).frame(width: 500)
+    private func movePage(by delta: Int) {
+        guard let position = SettingsPage.allCases.firstIndex(of: page) else { return }
+        let index = position + delta
+        guard SettingsPage.allCases.indices.contains(index) else { return }
+        page = SettingsPage.allCases[index]
+        let target = page
+        DispatchQueue.main.async { if page == target { focused = target } }
     }
 }

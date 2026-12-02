@@ -29,7 +29,7 @@ This record preserves product instructions and their precedence. It is a task re
 - Use two independent critical Claude evaluators with personas grounded in the user's expressed preferences: demanding everyday Korean user and reliability-focused reviewer. Resolve verified objections, document disagreements, and prioritize the user's directions over evaluator opinions.
 - Set an explicit goal and continually record the user's instructions.
 
-## Current acceptance boundary
+## Local-core acceptance boundary (before the later refinement)
 
 Demonstrate real local model inference, visible incremental text before stop, immediate capture, durable navigation, local summary/title, model download/recommendation settings and a single sidebar. Keep hardware, accuracy, latency, energy and reviewer evidence distinct from implementation claims. Cloud inference expansion, billing features and cross-device sync are deferred, not silently marked complete.
 

@@ -16,7 +16,8 @@ let package = Package(
         .package(url: "https://github.com/argmaxinc/argmax-oss-swift.git", exact: "1.1.1")
     ],
     targets: [
-        .target(name: "SiftCore"),
+        .systemLibrary(name: "CSQLite"),
+        .target(name: "SiftCore", dependencies: ["CSQLite"]),
         .target(name: "SiftCapture", dependencies: ["SiftCore"]),
         .target(name: "SiftTranscription", dependencies: ["SiftCore"]),
         .target(name: "SiftSummary"),

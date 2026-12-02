@@ -4,16 +4,18 @@ Checked items state what was built and how it was checked. Open items require ad
 
 ## Refinement pass (after the local recording core)
 
-- [ ] Cross-check every original instruction against implemented behavior and current QA evidence.
-- [ ] Improve small text/controls and replace dropdown-heavy model/input settings with clearer choices.
-- [ ] Add app language selection and retain separate transcription-language settings.
-- [ ] Add preconfigured API provider/model connections, key-only setup, estimated cost, usage and budget warnings. Cross-device sync stays deferred.
-- [ ] Add dedicated MCP and speaker-separation settings.
-- [ ] Add Cmd+K library search and index build/rebuild/status controls.
-- [ ] Refine document/category/table management and live-transcript motion.
-- [ ] Run faster Astra macro QA plus independent UX/reliability critique, fix supported findings, and repeat focused checks.
+- [x] Cross-check every original instruction against implemented behavior and current QA evidence.
+- [x] Improve small text/controls and replace dropdown-heavy model/input settings with clearer choices.
+- [x] Add app language selection and retain separate transcription-language settings.
+- [x] Add preconfigured API provider/model connections, key-only setup, estimated cost, usage and budget warnings. Cross-device sync stays deferred.
+- [x] Add dedicated MCP and speaker-separation settings.
+- [x] Add Cmd+K library search and index build/rebuild/status controls.
+- [x] Refine document/category/table management and live-transcript motion.
+- [x] Run faster Astra macro QA plus independent UX/reliability critique, fix supported findings, and repeat focused checks. Both final Claude personas accepted the local preview at 8/10; full checks and exact-install mixed capture passed.
 
-## Local-first milestone (current)
+See [refinement verification](docs/refinement-verification.md) for implemented versus tested boundaries. Final native repeat QA and independent acceptance passed. Unmeasured device/accuracy/energy and paid-provider qualifications remain listed below.
+
+## Local-first milestone
 
 - [x] Replace the unavailable Korean Apple Speech dependency with downloadable WhisperKit models and actual Korean/English offline inference.
 - [x] Start capture directly, stream both input tracks with disk-backed backpressure, and finish pending text at stop.

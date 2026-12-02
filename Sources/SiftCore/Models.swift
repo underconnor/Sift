@@ -139,8 +139,8 @@ public struct LocalFinalizationIssue: Codable, Sendable, Hashable {
 public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, title, createdAt, updatedAt, duration, status, categoryID, tags, isFavorite, language, modelID
-        case audioFiles, segments, summary, notes, attachments, lastError, activeFinalRevisionID
-        case contextualSegments, transcriptionWarnings, summaryRevisions, titleEditedByUser, unversionedSummaries
+        case audioFiles, segments, summary, notes, attachments, lastError, activeFinalRevisionID, prefersLiveCaptions
+        case contextualSegments, contextualHistory, transcriptionWarnings, summaryRevisions, titleEditedByUser, unversionedSummaries
         case pendingOffset = "pendingLocalFinalizationFrom"
         case localFinalizationIssue
     }
@@ -192,7 +192,10 @@ public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
     public var attachments: [ReferenceAttachment]
     public var lastError: String?
     public var activeFinalRevisionID: UUID?
+    // Legacy final segments can have a nil revision ID, the same value used before a first final pass.
+    private var prefersLiveCaptions = false
     public var contextualSegments: [TranscriptSegment]
+    public private(set) var contextualHistory: [[TranscriptSegment]] = []
     public var transcriptionWarnings: [String]
     public var summaryRevisions: [SummaryRevision]
     public var titleEditedByUser: Bool
@@ -253,7 +256,9 @@ public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
         attachments = try data.decode([ReferenceAttachment].self, forKey: .attachments)
         lastError = try data.decodeIfPresent(String.self, forKey: .lastError)
         activeFinalRevisionID = try data.decodeIfPresent(UUID.self, forKey: .activeFinalRevisionID)
+        prefersLiveCaptions = try data.decodeIfPresent(Bool.self, forKey: .prefersLiveCaptions) ?? false
         contextualSegments = try data.decodeIfPresent([TranscriptSegment].self, forKey: .contextualSegments) ?? []
+        contextualHistory = try data.decodeIfPresent([[TranscriptSegment]].self, forKey: .contextualHistory) ?? []
         transcriptionWarnings = try data.decodeIfPresent([String].self, forKey: .transcriptionWarnings) ?? []
         summaryRevisions = try data.decodeIfPresent([SummaryRevision].self, forKey: .summaryRevisions) ?? []
         unversionedSummaries = try data.decodeIfPresent([String].self, forKey: .unversionedSummaries) ?? []
@@ -306,7 +311,17 @@ public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
         }
     }
 
-    public mutating func applyFinalTranscript(_ incoming: [TranscriptSegment]) {
+    public mutating func applyContextualTranscript(_ incoming: [TranscriptSegment], partial: Bool = false) {
+        guard !incoming.isEmpty, incoming != contextualSegments else { return }
+        if partial && !contextualSegments.isEmpty {
+            if !contextualHistory.contains(incoming) { contextualHistory.append(incoming) }
+        } else {
+            if !contextualSegments.isEmpty, !contextualHistory.contains(contextualSegments) { contextualHistory.append(contextualSegments) }
+            contextualSegments = incoming
+        }
+    }
+
+    public mutating func applyFinalTranscript(_ incoming: [TranscriptSegment], activate: Bool = true) {
         guard !incoming.isEmpty else { return }
         let revision = UUID()
         var knownIDs = Set(segments.map(\.id))
@@ -321,7 +336,26 @@ public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
             segment.parentSegmentID = nil
             segments.append(segment)
         }
-        activeFinalRevisionID = revision
+        if activate { activeFinalRevisionID = revision; prefersLiveCaptions = false }
+    }
+
+    public var activeFinalSegments: [TranscriptSegment] {
+        prefersLiveCaptions ? [] : segments.filter { $0.origin == .final && $0.revisionID == activeFinalRevisionID }
+    }
+
+    public mutating func selectLiveCaptions() -> Bool {
+        guard !activeFinalSegments.isEmpty, segments.contains(where: { $0.origin == .live }) else { return false }
+        activeFinalRevisionID = nil
+        prefersLiveCaptions = true
+        return true
+    }
+
+    public mutating func selectFinalRevision(_ id: UUID?) -> Bool {
+        guard prefersLiveCaptions || activeFinalRevisionID != id,
+              segments.contains(where: { $0.origin == .final && $0.revisionID == id }) else { return false }
+        activeFinalRevisionID = id
+        prefersLiveCaptions = false
+        return true
     }
 
     public mutating func editSegment(id: UUID, text: String) throws {
@@ -346,7 +380,7 @@ public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
     }
 
     private var transcriptPresentation: (display: [TranscriptSegment], unmatched: [TranscriptSegment]) {
-        let finals = segments.filter { $0.origin == .final && $0.revisionID == activeFinalRevisionID }
+        let finals = activeFinalSegments
         let base = finals.isEmpty ? segments.filter { $0.origin == .live } : finals
         var edits: [UUID: TranscriptSegment] = [:]
         for edit in segments where edit.origin == .edited {

@@ -1,7 +1,7 @@
 import Foundation
 
 extension MCPRequestHandler {
-    func listResources(_ params: Object) throws -> Object {
+    func listResources(_ params: Object, allowAudio: Bool = true) throws -> Object {
         let start = try Self.index(Self.cursor(params)[...])
         let limit = try Self.limit(params)
         let listing = try store.listWithWarnings()
@@ -14,7 +14,7 @@ extension MCPRequestHandler {
             return result
         }
         for doc in listing.documents {
-            let count = 2 + doc.audioFiles.count
+            let count = 2 + (allowAudio ? doc.audioFiles.count : 0)
             if position + count <= start { position += count; continue }
             let title = Self.brief(doc.title)
             for slot in max(0, start - position)..<count {
@@ -36,7 +36,7 @@ extension MCPRequestHandler {
         return response()
     }
 
-    func readResource(_ params: Object) throws -> Object {
+    func readResource(_ params: Object, allowAudio: Bool = true) throws -> Object {
         let prefix = "sift://recordings/"
         guard let uri = params["uri"] as? String, uri.hasPrefix(prefix), uri.utf8.count <= 256 else {
             throw Failure.params("Expected a sift://recordings resource URI.")
@@ -48,6 +48,7 @@ extension MCPRequestHandler {
         let content: Object
         do {
             if parts.count == 3, parts[1] == "audio", let assetID = Self.uuid(parts[2]) {
+                guard allowAudio else { throw Failure(code: -32003, message: "Original audio access is disabled in Sift Settings.") }
                 let (bytes, asset) = try store.readAudio(recordingID: id, assetID: assetID, maximum: Self.maximumAudioBytes)
                 content = ["uri": uri, "mimeType": Self.mime(asset), "blob": bytes.base64EncodedString()]
             } else {

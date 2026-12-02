@@ -1,36 +1,55 @@
 import SwiftUI
 import AppKit
 import SiftCapture
+import SiftCore
 
 struct LiveCaptionWindow: View {
+    @Environment(\.interfaceLanguage) private var language
     @ObservedObject var capture: CaptureController
     @EnvironmentObject private var workspace: WorkspaceModel
+    private var preparing: Bool { workspace.startingRecording && !capture.isRecording }
+    private var interrupted: Bool { workspace.captureInterruption != nil && !preparing }
+
+    private var heading: String {
+        if preparing { return workspace.recordingStatus }
+        if capture.isRecording { return language.text("실시간 자막", "Live captions") }
+        if let id = workspace.lastRecordedID, workspace.isLocalProcessing(id) {
+            return language.text("전사 정리 중", "Finishing transcript")
+        }
+        return language.text("저장된 자막", "Saved captions")
+    }
+
+    private var emptyState: String {
+        if preparing { return workspace.stoppingRecording ? workspace.recordingStatus : language.text("오디오 입력을 준비하고 있습니다.", "Preparing audio input.") }
+        if interrupted { return language.text("표시할 자막이 없습니다.", "No captions to show.") }
+        if capture.isRecording { return language.text("듣고 있습니다…", "Listening…") }
+        return language.text("녹음을 시작하면 여기에 실시간 자막이 표시됩니다.", "Start a recording to see live captions here.")
+    }
+
     var body: some View {
-        let preparing = workspace.startingRecording && !capture.isRecording
-        let interrupted = workspace.captureInterruption != nil && !preparing
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 8) {
                 if interrupted {
-                    Label("녹음 중단", systemImage: "exclamationmark.triangle.fill")
+                    Label(language.text("녹음 중단", "Recording interrupted"), systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange).font(.headline)
                 } else {
                     Circle().fill(capture.isRecording ? Color.red : .secondary).frame(width: 6, height: 6)
-                    Text(preparing ? "입력 준비 중" : (capture.isRecording ? "실시간 자막" : (workspace.lastRecordedID.map { workspace.isLocalProcessing($0) } == true ? "전사 정리 중" : "저장된 자막")))
-                        .font(.caption.weight(.semibold))
+                    Text(heading)
+                        .font(.system(size: 13, weight: .semibold))
                 }
                 Spacer()
-                Text(durationLabel(capture.elapsed)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(durationLabel(capture.elapsed)).font(.system(size: 13).monospacedDigit()).foregroundStyle(.secondary)
                 if interrupted {
-                    Button("확인") { workspace.dismissCaptureInterruption() }
-                        .controlSize(.small).accessibilityLabel("녹음 중단 알림 닫기")
+                    Button(language.text("확인", "OK")) { workspace.dismissCaptureInterruption() }
+                        .controlSize(.small).accessibilityLabel(language.text("녹음 중단 알림 닫기", "Dismiss recording interruption"))
                 } else if capture.isRecording || preparing {
-                    Button(preparing ? "준비 취소" : "중지") { Task { await workspace.stopRecording() } }.controlSize(.small).disabled(workspace.stoppingRecording)
+                    Button(workspace.recordingActionTitle) { Task { await workspace.stopRecording() } }.controlSize(.small).disabled(workspace.stoppingRecording)
                 }
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     if workspace.liveSegments.isEmpty {
-                        Text(preparing ? "오디오 입력을 준비하고 있습니다." : (interrupted ? "표시할 자막이 없습니다." : (capture.isRecording ? "듣고 있습니다…" : "녹음을 시작하면 여기에 실시간 자막이 표시됩니다.")))
+                        Text(emptyState)
                             .foregroundStyle(.secondary)
                     }
                     ForEach(workspace.liveSegments.suffix(3)) { segment in
@@ -39,7 +58,7 @@ struct LiveCaptionWindow: View {
                 }.font(.system(size: 20, weight: .medium)).lineSpacing(6).frame(maxWidth: .infinity, alignment: .leading)
             }.defaultScrollAnchor(.bottom)
             Text(workspace.localCaptionStatus)
-                .font(interrupted ? .callout : .caption2)
+                .font(.system(size: 13))
                 .foregroundStyle(interrupted ? Color.primary : Color.secondary)
                 .textSelection(.enabled)
         }.padding(24).background(.regularMaterial)

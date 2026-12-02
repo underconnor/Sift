@@ -10,6 +10,8 @@ import tempfile
 binary = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".build/debug/sift-mcp").resolve()
 
 with tempfile.TemporaryDirectory(prefix="sift-mcp-test-") as root:
+    settings_file = pathlib.Path(root) / "preferences.json"
+    settings_file.write_text(json.dumps({"version": 1, "preferences": {"mcpEnabled": True, "mcpAllowAudio": True}}))
     requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "sift-test", "version": "1"}}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -46,8 +48,15 @@ with tempfile.TemporaryDirectory(prefix="sift-mcp-test-") as root:
         process.stdin.flush()
         ready, _, _ = select.select([process.stdout], [], [], 3)
         assert ready, "tools/list blocked on an open connection"
-        assert json.loads(process.stdout.readline())["id"] == 2
+        discovery = json.loads(process.stdout.readline())
+        assert discovery["id"] == 2 and discovery["result"]["tools"]
+        settings_file.unlink()
+        process.stdin.write(json.dumps(requests[2]) + "\n")
+        process.stdin.flush()
+        ready, _, _ = select.select([process.stdout], [], [], 3)
+        assert ready, "Revoked tools/list blocked on an open connection"
+        assert json.loads(process.stdout.readline())["error"]["code"] == -32003
     finally:
         process.stdin.close()
         process.wait(timeout=5)
-    print("MCP integration: open-pipe handshake/tools, notifications, library/resources, path boundary, malformed/oversized frames and recovery passed.")
+    print("MCP integration: open-pipe handshake/tools, settings removal, notifications, library/resources, path boundary, malformed/oversized frames and recovery passed.")

@@ -61,12 +61,14 @@ final class WorkspaceModelTests: XCTestCase {
         }
 
         model.requestCloud(.transcribe)
+        await model.cloudUsageRefreshTask?.value
         let firstAttempt = try XCTUnwrap(model.launchCloudAction())
         await firstAttempt.value
         XCTAssertNotNil(model.errorMessage)
         XCTAssertEqual(keyRequests, 1)
 
         model.requestCloud(.transcribe)
+        await model.cloudUsageRefreshTask?.value
         let retry = try XCTUnwrap(model.launchCloudAction(), "A finished task must release its recording for retry.")
         await retry.value
         XCTAssertEqual(keyRequests, 2)
@@ -103,6 +105,7 @@ final class WorkspaceModelTests: XCTestCase {
         try model.reload()
         model.selection = first.id
         model.requestCloud(.transcribe)
+        await model.cloudUsageRefreshTask?.value
         let approvedTask = try XCTUnwrap(model.launchCloudAction())
 
         // Remain on the main actor until both actions have been issued.
@@ -113,6 +116,7 @@ final class WorkspaceModelTests: XCTestCase {
         XCTAssertEqual(keyRequests, 1)
         XCTAssertTrue(model.showCloudConsent)
         XCTAssertEqual(model.pendingCloudDocument?.id, second.id)
+        await model.cloudUsageRefreshTask?.value
         let secondTask = try XCTUnwrap(model.launchCloudAction())
         await secondTask.value
         XCTAssertEqual(keyRequests, 2)

@@ -8,6 +8,10 @@ final class MCPRequestHandlerTests: StoreFixture {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
+        var settings = SiftPreferences()
+        settings.mcpEnabled = true
+        settings.mcpAllowAudio = true
+        try SiftPreferencesRepository(rootURL: store.rootURL).save(settings)
         handler = MCPRequestHandler(store: store)
     }
 
@@ -26,6 +30,90 @@ final class MCPRequestHandlerTests: StoreFixture {
         XCTAssertNotEqual(answer["isError"] as? Bool, true, "\(answer)")
         let content = try XCTUnwrap((answer["content"] as? [Object])?.first?["text"] as? String)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(content.utf8)) as? Object)
+    }
+
+    func testSettingsRevokeAudioAndAllReadsWithoutRestartingTheServer() throws {
+        let audio = AudioAsset(relativePath: "microphone.wav", source: .microphone)
+        let document = RecordingDocument(title: "Consent fixture", audioFiles: [audio], summary: "Keep local")
+        try store.save(document)
+        let file = try store.directory(for: document.id).appendingPathComponent(audio.relativePath)
+        let original = Data([1, 2, 3, 4])
+        try original.write(to: file)
+        let preferences = try SiftPreferencesRepository(rootURL: store.rootURL)
+        var policy = try preferences.load()
+        let uri = "sift://recordings/\(document.id)/audio/\(audio.id)"
+        XCTAssertEqual((try result("tools/list")["tools"] as? [Object])?.count, 6)
+
+        policy.mcpAllowAudio = false
+        try preferences.save(policy)
+        XCTAssertEqual((try result("tools/list")["tools"] as? [Object])?.count, 5)
+        XCTAssertEqual((try result("resources/list")["resources"] as? [Object])?.count, 2)
+        XCTAssertEqual((try request("tools/call", ["name": "get_audio", "arguments": ["recording_id": document.id.uuidString]])["error"] as? Object)?["code"] as? Int, -32003)
+        XCTAssertEqual((try request("resources/read", ["uri": uri])["error"] as? Object)?["code"] as? Int, -32003)
+        XCTAssertEqual(try tool("get_summary", ["recording_id": document.id.uuidString])["summary"] as? String, "Keep local")
+
+        policy.mcpEnabled = false
+        try preferences.save(policy)
+        XCTAssertEqual((try result("tools/list")["tools"] as? [Object])?.count, 0)
+        XCTAssertEqual((try result("resources/list")["resources"] as? [Object])?.count, 0)
+        XCTAssertEqual((try request("tools/call", ["name": "get_summary", "arguments": ["recording_id": document.id.uuidString]])["error"] as? Object)?["code"] as? Int, -32003)
+        XCTAssertEqual((try request("resources/read", ["uri": "sift://recordings/\(document.id)/summary"])["error"] as? Object)?["code"] as? Int, -32003)
+        XCTAssertNotNil(try request("ping")["result"])
+        XCTAssertEqual(try Data(contentsOf: file), original)
+
+        try Data("malformed".utf8).write(to: store.rootURL.appendingPathComponent("preferences.json"), options: .atomic)
+        XCTAssertEqual((try request("tools/list")["error"] as? Object)?["code"] as? Int, -32003)
+        XCTAssertThrowsError(try preferences.save(policy))
+        try preferences.recoverMalformed()
+        XCTAssertEqual((try result("tools/list")["tools"] as? [Object])?.count, 0)
+        policy.mcpEnabled = true
+        try preferences.save(policy)
+        XCTAssertEqual(try tool("get_summary", ["recording_id": document.id.uuidString])["summary"] as? String, "Keep local")
+    }
+
+    func testDeletingSettingsCannotReopenCachedAccessOnALiveConnection() throws {
+        let repository = try SiftPreferencesRepository(rootURL: store.rootURL)
+        let document = RecordingDocument(title: "Revocation fixture", summary: "Saved text")
+        try store.save(document)
+        let resources = try XCTUnwrap(result("resources/list")["resources"] as? [Object])
+        let cachedURI = try XCTUnwrap(resources.compactMap { $0["uri"] as? String }.first { $0.hasSuffix("/summary") })
+        XCTAssertNotNil(try result("resources/read", ["uri": cachedURI])["contents"])
+
+        var saved = try repository.load()
+        saved.mcpEnabled = false
+        try repository.save(saved)
+        XCTAssertEqual((try result("tools/list")["tools"] as? [Object])?.count, 0)
+        try FileManager.default.removeItem(at: store.rootURL.appendingPathComponent("preferences.json"))
+        XCTAssertEqual(try repository.loadWithStatus().status, .missing)
+        XCTAssertFalse(try repository.load().mcpEnabled)
+        XCTAssertFalse(try repository.load().mcpAllowAudio)
+        for (method, params) in [("tools/list", Object()), ("resources/list", Object()),
+                                  ("resources/read", ["uri": cachedURI]),
+                                  ("tools/call", ["name": "get_recording", "arguments": ["recording_id": document.id.uuidString]])] {
+            XCTAssertEqual((try request(method, params)["error"] as? Object)?["code"] as? Int, -32003, method)
+        }
+        XCTAssertNotNil(try request("ping")["result"])
+    }
+
+    func testSavedLegacySettingsGrantOnlyExplicitReadPermissions() throws {
+        let file = store.rootURL.appendingPathComponent("preferences.json")
+        try Data(#"{"version":1,"preferences":{"language":"en"}}"#.utf8).write(to: file)
+        let repository = try SiftPreferencesRepository(rootURL: store.rootURL)
+        XCTAssertEqual(try repository.load().language, .en)
+        XCTAssertEqual((try result("tools/list")["tools"] as? [Object])?.count, 0)
+
+        try Data(#"{"version":1,"preferences":{"mcpEnabled":true}}"#.utf8).write(to: file)
+        let tools = try XCTUnwrap(result("tools/list")["tools"] as? [Object])
+        XCTAssertTrue(tools.contains { $0["name"] as? String == "get_transcript" })
+        XCTAssertFalse(tools.contains { $0["name"] as? String == "get_audio" })
+    }
+
+    func testNewLibraryCannotBeDiscoveredAndStaysUncreated() throws {
+        let fresh = try LibraryStore(rootURL: temporary.appendingPathComponent("Fresh"))
+        handler = MCPRequestHandler(store: fresh)
+        XCTAssertNotNil(try request("initialize", ["protocolVersion": "2025-03-26"])["result"])
+        XCTAssertEqual((try request("tools/list")["error"] as? Object)?["code"] as? Int, -32003)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fresh.rootURL.path))
     }
 
     func testPendingLocalTranscriptIsDisclosedToReaders() throws {
@@ -55,7 +143,7 @@ final class MCPRequestHandlerTests: StoreFixture {
         XCTAssertEqual(replies.first?["id"] as? Int, 7)
         XCTAssertEqual((try request("recordings/delete")["error"] as? Object)?["code"] as? Int, -32601)
         _ = try tool("list_recordings")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.rootURL.path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.rootURL.path), ["preferences.json"])
     }
 
     func testToolsPaginateRecordingsAndReassembleLongMultilingualTranscriptAndSummary() throws {

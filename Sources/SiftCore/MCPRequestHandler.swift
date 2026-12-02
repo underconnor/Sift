@@ -81,10 +81,21 @@ public struct MCPRequestHandler: Sendable {
                           "capabilities": ["tools": Object(), "resources": Object()],
                           "serverInfo": ["name": "sift-mcp", "version": "1.0"]]
             case "ping": result = [:]
-            case "tools/list": result = ["tools": Self.toolDefinitions]
-            case "tools/call": result = try callTool(params)
-            case "resources/list": result = try listResources(params)
-            case "resources/read": result = try readResource(params)
+            case "tools/list":
+                let policy = try accessPreferences()
+                result = ["tools": policy.mcpEnabled ? Self.toolDefinitions.filter { policy.mcpAllowAudio || $0["name"] as? String != "get_audio" } : []]
+            case "tools/call":
+                let policy = try requireAccess()
+                if !policy.mcpAllowAudio, params["name"] as? String == "get_audio" {
+                    throw Failure(code: -32003, message: "Original audio access is disabled in Sift Settings.")
+                }
+                result = try callTool(params)
+            case "resources/list":
+                let policy = try accessPreferences()
+                result = policy.mcpEnabled ? try listResources(params, allowAudio: policy.mcpAllowAudio) : ["resources": []]
+            case "resources/read":
+                let policy = try requireAccess()
+                result = try readResource(params, allowAudio: policy.mcpAllowAudio)
             default: throw Failure(code: -32601, message: "Unknown method.")
             }
             return ["jsonrpc": "2.0", "id": id, "result": result]
@@ -93,6 +104,23 @@ public struct MCPRequestHandler: Sendable {
         } catch {
             return errorReply(id, code: -32000, message: "Could not read the recording library.")
         }
+    }
+
+    private func accessPreferences() throws -> SiftPreferences {
+        let result = try SiftPreferencesRepository(rootURL: store.rootURL).loadWithStatus()
+        if result.status == .missing {
+            throw Failure(code: -32003, message: "MCP access requires saved permission. Enable it in Sift Settings.")
+        }
+        guard result.status == .saved else {
+            throw Failure(code: -32003, message: "MCP access settings could not be verified. Open Sift Settings to repair them.")
+        }
+        return result.preferences
+    }
+
+    private func requireAccess() throws -> SiftPreferences {
+        let preferences = try accessPreferences()
+        guard preferences.mcpEnabled else { throw Failure(code: -32003, message: "MCP access is disabled in Sift Settings.") }
+        return preferences
     }
 
     private func errorReply(_ id: Any?, code: Int, message: String) -> Object {
