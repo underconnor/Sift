@@ -97,5 +97,5 @@ The older checklist below records the original preview's evidence. [Current loca
 - [x] Lower the collapsed minimum width to 620 points and let document tabs scroll behind and clear the glass player.
 - [x] Complete independent UX, reliability and agy source reviews and repeat native interaction tests on the earlier packaged candidate. Its full suite counted 304 passes and 18 skips. [Reader evidence and scope](docs/reader-refinement.md#verification-and-delivery)
 - [x] Verify the final revision with 313 passing Swift tests, 18 optional skips, package/signature/MCP checks and silent native cross-paragraph selection/copy.
-- [ ] Complete the final native edit-target/manual-name workflow and installation checks.
-- [ ] Install the verified package, check its hash and saved library, publish the revision and verify hosted CI.
+- [x] Complete final native edit-target/manual-name checks, including cross-revision preservation and exact default-looking names.
+- [x] Install 0.3.2 (8), verify its exact hash and normal library launch, publish `1151d1d`, and confirm [hosted CI](https://github.com/underconnor/Sift/actions/runs/47109503722).

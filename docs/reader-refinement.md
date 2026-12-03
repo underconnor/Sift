@@ -39,6 +39,13 @@ The final 0.3.2 (8) candidate, executable SHA-256 `4ca16ec71b4b0803f562c80521682
 
 Two actual Claude Opus reviewers (Korean-user UX and reliability personas) and an agy Neon High supplied-source reviewer accepted the final corrections. Review findings led to preserved selection after paragraph regrouping, badge-free copy, exact clicked-segment playback, revision-scoped speaker renames, and removal of an unavailable rename action on unmatched edits. Their source acceptance does not replace runtime evidence.
 
-The final native reader showed one text control spanning three synthetic Korean/English/emoji paragraphs at 620 × 680. Dragging and copying across all three preserved the exact selected text and kept playback paused at zero. The original clipboard was restored. Timeline toggling retained transcript focus and exposed the enabled paragraph actions. Final edit-target and manual-name workflow checks, installation and hosted CI are in progress.
+The final native reader showed one text control spanning three synthetic Korean/English/emoji paragraphs at 620 × 680. Dragging and copying across all three preserved the exact selected text and kept playback paused at zero. The original clipboard was restored. Timeline toggling retained transcript focus and exposed the enabled paragraph actions. After selecting paragraph two and toggling Timeline, Edit opened only that paragraph’s two source passages. Renaming the third paragraph’s automatic Speaker 2 to the literal name Speaker 1 changed the active revision only; historical records with the same speaker ID were unchanged. Context-menu actions were enabled for the clicked paragraph. These checks used the final executable above.
 
 The lecture that preceded this refinement was stopped and saved on the previously installed build. Its completion was checked using metadata only. Paid provider inference, broad language accuracy, uninterrupted two-hour capture and controlled power measurement remain outside this pass. [Sustained validation](sustained-validation.md)
+
+
+## Installed delivery
+
+The verified 0.3.2 (8) bundle replaced `/Applications/Sift.app` after a fresh idle check and normal quit. The previous bundle was retained in the local app-backup cache. The installed executable matches the final SHA-256 above; strict signature verification and installed-helper MCP checks passed. Normal launch opened the existing library without a test-path override, processing error, permission prompt or automatic capture. The app was left open and idle. Original audio, library files and Keychain credentials were not replaced.
+
+Source commit [`1151d1d`](https://github.com/underconnor/Sift/commit/1151d1d0d9c2df68d97d95d8c6bb85b9a7dd4b5a) passed [GitHub Actions run 47109503722](https://github.com/underconnor/Sift/actions/runs/47109503722): Swift tests, accuracy scorer, app packaging, MCP smoke test and development artifact upload. The subsequent delivery-record change is documentation only.
