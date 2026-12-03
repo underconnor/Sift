@@ -4,7 +4,19 @@ import SiftTranscription
 
 enum PendingCloudSave {
     case transcript(presetID: String, segments: [TranscriptSegment], contextual: [TranscriptSegment], warnings: [String], partial: Bool)
-    case summary(SummaryRevision, replaceTitle: Bool, navigationID: UUID, warnings: [String])
+    case summary(SummaryRevision, replaceTitle: Bool, navigationID: UUID?, warnings: [String])
+}
+
+@MainActor
+final class SummaryConsentQueue {
+    struct Request {
+        let id: UUID
+        let presetID: String
+        let automatic: Bool
+    }
+    var waiting: [Request] = []
+    var presentedAutomatically = false
+    var dismissing = false
 }
 
 @MainActor
@@ -15,10 +27,11 @@ extension WorkspaceModel {
         let duration = document.audioFiles.first(where: { $0.source == .mixed })?.duration ?? document.audioFiles.map(\.duration).max() ?? document.duration
         let context = useReferenceContext && preset.supportsReferences ? referenceContext(document) : ""
         if preset.kind == .summary {
-            return (try? CloudInferenceService.estimatedSummaryUSD(presetID: preset.id, segments: document.displaySegments, context: context)) ?? 0
+            return (try? CloudInferenceService.estimatedSummaryUSD(presetID: preset.id, segments: document.displaySegments,
+                                                                  context: context, speakerLanguage: preferences.interfaceLanguage)) ?? 0
         }
         return preset.estimatedUSD(audioSeconds: duration,
-                                   inputBytes: document.exportTranscript().utf8.count + context.utf8.count)
+                                   inputBytes: document.exportTranscript(language: preferences.interfaceLanguage).utf8.count + context.utf8.count)
     }
     var pendingCloudExceedsBudget: Bool {
         guard let budget = preferences.cloud.monthlyBudgetUSD else { return false }
@@ -42,12 +55,55 @@ extension WorkspaceModel {
     }
 
     func requestCloud(_ action: CloudAction) {
-        guard verifyCloudSettings() else { dismissCloudConsent(); return }
-        guard let document = selectedDocument, document.id != recordingID, !busyRecordings.contains(document.id),
-              pendingCloudSaves[document.id] == nil, document.status != .recording, document.status != .processing else { return }
+        guard let document = selectedDocument else { return }
+        showConsent(for: document, action: action, presetID: action == .transcribe ? effectiveModel(for: document) : preferences.cloud.summaryPresetID, automatic: false)
+    }
+
+    func requestConfiguredAPISummary(id: UUID, presetID: String, automatic: Bool) {
+        guard let document = documents.first(where: { $0.id == id }), !document.displaySegments.isEmpty,
+              !(showCloudConsent && pendingCloudAction == .summarize && pendingCloudID == id) else { return }
+        if automatic && summaryConsentQueue.waiting.contains(where: { $0.id == id }) { return }
+        summaryConsentQueue.waiting.removeAll { $0.id == id }
+        summaryConsentQueue.waiting.append(.init(id: id, presetID: presetID, automatic: automatic))
+        offerQueuedSummaryConsent()
+    }
+
+    /// Called after the previous sheet has actually left the window.
+    func presentNextSummaryConsent() {
+        summaryConsentQueue.dismissing = false
+        offerQueuedSummaryConsent()
+    }
+
+    func offerQueuedSummaryConsent() {
+        guard transcriptEditorID == nil, !showCloudConsent, !summaryConsentQueue.dismissing else { return }
+        summaryConsentQueue.waiting.removeAll { request in
+            !documents.contains { $0.id == request.id } ||
+                (request.automatic && (!preferences.shouldSummarizeAfterStop || preferences.summaryExecution != .api))
+        }
+        for request in summaryConsentQueue.waiting {
+            guard let document = documents.first(where: { $0.id == request.id }), !document.displaySegments.isEmpty,
+                  canPresentConsent(for: document) else { continue }
+            // An eligible request is consumed even if integrity verification rejects it.
+            // A later explicit retry uses the current settings instead of a stale queued model.
+            summaryConsentQueue.waiting.removeAll { $0.id == request.id }
+            showConsent(for: document, action: .summarize,
+                        presetID: request.automatic ? request.presetID : preferences.cloud.summaryPresetID,
+                        automatic: request.automatic)
+            return
+        }
+    }
+
+    private func canPresentConsent(for document: RecordingDocument) -> Bool {
+        document.id != recordingID && !busyRecordings.contains(document.id) && cloudTasks[document.id] == nil
+            && pendingCloudSaves[document.id] == nil && document.status != .recording && document.status != .processing
+    }
+
+    private func showConsent(for document: RecordingDocument, action: CloudAction, presetID: String, automatic: Bool) {
+        guard transcriptEditorID == nil, !showCloudConsent, canPresentConsent(for: document), verifyCloudSettings() else { return }
         pendingCloudID = document.id
         pendingCloudAction = action
-        pendingCloudPresetID = action == .transcribe ? effectiveModel(for: document) : preferences.cloud.summaryPresetID
+        pendingCloudPresetID = presetID
+        summaryConsentQueue.presentedAutomatically = automatic
         useReferenceContext = false
         refreshCloudUsage()
         showCloudConsent = true
@@ -58,9 +114,10 @@ extension WorkspaceModel {
         let action: CloudAction
         let preset: CloudPreset
         let context: String
+        let speakerLanguage: InterfaceLanguage
         let preferences: CloudPreferences
         let autoTitle: Bool
-        let navigationID: UUID
+        let navigationID: UUID?
     }
 
     private func performCloudAction(_ approved: ApprovedCloudRequest) async {
@@ -103,7 +160,7 @@ extension WorkspaceModel {
                     contextual: referenceOnly ? result.segments : result.contextualSegments, warnings: result.warnings, partial: result.isPartial)
             case .summarize:
                 let result = try await service.summarize(recordingID: id, presetID: approved.preset.id,
-                    segments: document.displaySegments, context: approved.context, apiKey: key)
+                    segments: document.displaySegments, context: approved.context, speakerLanguage: approved.speakerLanguage, apiKey: key)
                 let revision = SummaryRevision(modelID: "\(approved.preset.provider.rawValue):\(approved.preset.id)",
                     transcriptFingerprint: Self.transcriptFingerprint(document), content: result.summary,
                     generatedTitle: result.generatedTitle, includedReferences: !approved.context.isEmpty)
@@ -146,6 +203,7 @@ extension WorkspaceModel {
             pendingCloudTitles[id] = nil
             activityMessage = preferences.interfaceLanguage.text("결과를 저장했습니다.", "Results saved.")
             Self.hasActiveWork = recordingID != nil || !busyRecordings.isEmpty || !pendingCloudSaves.isEmpty
+            offerQueuedSummaryConsent()
         } else {
             errorMessage = preferences.interfaceLanguage.text("응답은 받았지만 결과를 저장하지 못했습니다. 문서에서 ‘결과 저장 다시 시도’를 눌러 주세요. 다시 전송하지 않습니다.", "The response arrived but could not be saved. Use Retry saving results in the document; no new upload is needed.")
         }
@@ -161,6 +219,7 @@ extension WorkspaceModel {
             }
         }
         Self.hasActiveWork = recordingID != nil || !busyRecordings.isEmpty || !pendingCloudSaves.isEmpty
+        offerQueuedSummaryConsent()
     }
 
     @discardableResult
@@ -172,10 +231,11 @@ extension WorkspaceModel {
               cloudTasks[document.id] == nil, !busyRecordings.contains(document.id), pendingCloudSaves[document.id] == nil else { return nil }
         let approved = ApprovedCloudRequest(document: document, action: pendingCloudAction, preset: preset,
             context: useReferenceContext && preset.supportsReferences ? referenceContext(document) : "",
-            preferences: preferences.cloud, autoTitle: preferences.autoTitle, navigationID: documentNavigationID)
+            speakerLanguage: preferences.interfaceLanguage,
+            preferences: preferences.cloud, autoTitle: preferences.autoTitle, navigationID: summaryConsentQueue.presentedAutomatically ? nil : documentNavigationID)
         dismissCloudConsent()
         let task = Task {
-            defer { self.cloudTasks[document.id] = nil }
+            defer { self.cloudTasks[document.id] = nil; self.offerQueuedSummaryConsent() }
             await self.performCloudAction(approved)
         }
         cloudTasks[document.id] = task
@@ -185,6 +245,12 @@ extension WorkspaceModel {
     private func referenceContext(_ document: RecordingDocument) -> String {
         String(document.attachments.map(\.extractedText).joined(separator: "\n\n").prefix(12000))
     }
-    func dismissCloudConsent() { showCloudConsent = false; pendingCloudID = nil; useReferenceContext = false }
+    func dismissCloudConsent() {
+        if showCloudConsent { summaryConsentQueue.dismissing = true }
+        showCloudConsent = false
+        pendingCloudID = nil
+        useReferenceContext = false
+        summaryConsentQueue.presentedAutomatically = false
+    }
     func cancelCloudAction(id: UUID) { cloudTasks[id]?.cancel() }
 }

@@ -38,17 +38,18 @@ public struct CloudInferenceService: Sendable {
         result.warnings += service.billing?.warnings ?? []
         return result
     }
-    public static func estimatedSummaryUSD(presetID: String, segments: [TranscriptSegment], context: String = "") throws -> Double {
+    public static func estimatedSummaryUSD(presetID: String, segments: [TranscriptSegment], context: String = "",
+                                           speakerLanguage: InterfaceLanguage = .ko) throws -> Double {
         guard let preset = CloudCatalog.preset(id: presetID), preset.kind == .summary else { throw ProviderError.model }
         let body = try TranscriptionService.summaryPayload(segments: segments, context: context, provider: preset.provider,
-                                                           modelID: preset.modelID, structured: true)
+                                                           modelID: preset.modelID, structured: true, speakerLanguage: speakerLanguage)
         return preset.estimatedUSD(audioSeconds: 0, inputBytes: body.count)
     }
     public func summarize(recordingID: UUID, presetID: String, segments: [TranscriptSegment], context: String = "",
-                          apiKey: String) async throws -> CloudSummaryResult {
+                          speakerLanguage: InterfaceLanguage = .ko, apiKey: String) async throws -> CloudSummaryResult {
         let service = try service(recordingID, presetID, .summary)
         let raw = try await service.summaryText(
-            segments: segments, context: context, apiKey: apiKey, structured: true)
+            segments: segments, context: context, speakerLanguage: speakerLanguage, apiKey: apiKey, structured: true)
         struct Output: Decodable { let summary: String; let title: String? }
         guard let value = try? JSONDecoder().decode(Output.self, from: Data(raw.utf8)) else { throw ProviderError.invalidResponse }
         let summary = value.summary.trimmingCharacters(in: .whitespacesAndNewlines)

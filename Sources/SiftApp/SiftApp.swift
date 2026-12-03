@@ -18,7 +18,6 @@ struct SiftApp: App {
         WindowGroup("Sift", for: WorkspaceWindow.self) { _ in
             WorkspaceView()
                 .environmentObject(workspace)
-                .frame(minWidth: 1080, minHeight: 642)
                 .tint(.siftAccent)
                 .siftInterfaceLanguage(workspace.preferences.interfaceLanguage)
                 .onAppear { delegate.workspace = workspace; workspace.activateLocalModels() }
@@ -32,13 +31,15 @@ struct SiftApp: App {
                     Task { await workspace.startRecording(title: "") }
                 }
                 .keyboardShortcut("n")
-                .disabled(workspace.recordingID != nil || workspace.startingRecording || workspace.stoppingRecording)
+                .disabled(workspace.transcriptEditorID != nil || workspace.recordingID != nil || workspace.startingRecording || workspace.stoppingRecording)
                 Button(language.text("녹음 검색…", "Search recordings…")) {
                     openWindow(value: WorkspaceWindow.library)
                     workspace.showCommandSearch = true
                 }.keyboardShortcut("k")
+                    .disabled(workspace.transcriptEditorID != nil)
                 Button(language.text("오디오 가져오기…", "Import Audio…")) { workspace.importAudio() }
                     .keyboardShortcut("i")
+                    .disabled(workspace.transcriptEditorID != nil)
             }
             CommandMenu(language.text("녹음", "Recording")) {
                 Button(workspace.recordingID == nil && !workspace.startingRecording ? language.text("녹음 중지", "Stop Recording") : workspace.recordingActionTitle) { Task { await workspace.stopRecording() } }
@@ -46,7 +47,7 @@ struct SiftApp: App {
                     .disabled((workspace.recordingID == nil && !workspace.startingRecording) || workspace.stoppingRecording)
                 Button(language.text("자료 첨부…", "Attach References…")) { workspace.attachReferences() }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
-                    .disabled(workspace.selectedDocument == nil)
+                    .disabled(workspace.transcriptEditorID != nil || workspace.selectedDocument == nil)
             }
         }
         Settings {
@@ -73,6 +74,14 @@ final class SiftAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if waitingForQuit { return .terminateLater }
         let language = workspace?.preferences.interfaceLanguage ?? .system
+        if workspace?.transcriptEditorID != nil {
+            let alert = NSAlert()
+            alert.messageText = language.text("전사를 수정 중입니다", "A transcript editor is open")
+            alert.informativeText = language.text("수정 창에서 저장하거나 취소한 뒤 종료해 주세요.", "Save or cancel in the editor before quitting.")
+            alert.addButton(withTitle: language.text("수정으로 돌아가기", "Return to editor"))
+            alert.runModal()
+            return .terminateCancel
+        }
         let work = workspace?.quitWork ?? (WorkspaceModel.hasActiveWork ? .otherWork : .idle)
         let savedDrafts = workspace.map { DocumentTextWriter.shared.flushAll(model: $0) } ?? true
         if !savedDrafts {

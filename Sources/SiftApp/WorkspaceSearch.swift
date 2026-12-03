@@ -12,64 +12,53 @@ struct LibrarySearchItem: Identifiable, Hashable, Sendable {
 @MainActor
 extension WorkspaceModel {
     func refreshSearchIndexOnLaunch() {
-        guard let searchIndex else { return }
-        let token = searchIndexOperationID
-        Task {
-            do {
-                let statistics = try await searchIndex.statistics()
-                guard token == searchIndexOperationID else { return }
-                searchIndexStatistics = statistics
-                if statistics.isReady {
-                    let snapshot = documents
-                    try await searchIndex.synchronize(documents: snapshot)
-                    guard token == searchIndexOperationID else { return }
-                    let original = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.id, $0) })
-                    searchIndexDirtyIDs.formUnion(documents.filter { original[$0.id] != $0 }.map(\.id))
-                    searchIndexDeletedIDs.formUnion(Set(snapshot.map(\.id)).subtracting(documents.map(\.id)))
-                    drainSearchIndexChanges()
-                    searchContentRevision &+= 1
-                }
-            } catch { searchIndexMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
-        }
+        // An explicit clear lasts for this workspace session. A new workspace starts with nil statistics.
+        guard searchIndexStatistics == nil else { return }
+        maintainSearchIndex(forceRebuild: false)
     }
 
-    func rebuildSearchIndex() {
+    func rebuildSearchIndex() { maintainSearchIndex(forceRebuild: true) }
+
+    private func maintainSearchIndex(forceRebuild: Bool) {
         guard let searchIndex, searchIndexOperation == nil else { return }
         let token = UUID()
+        let previousUpdates = searchIndexUpdateTask
+        let snapshot = documents
         searchIndexOperationID = token
         searchIndexProgress = 0
         searchIndexMessage = nil
-        let snapshot = documents
         searchIndexOperation = Task {
+            await previousUpdates?.value
             do {
-                try await searchIndex.rebuild(documents: snapshot) { [weak self] completed, total in
-                    Task { @MainActor in
-                        guard self?.searchIndexOperationID == token else { return }
-                        self?.searchIndexProgress = total > 0 ? Double(completed) / Double(total) : 1
+                try Task.checkCancellation()
+                let existing = try await searchIndex.statistics()
+                if existing.isReady && !forceRebuild {
+                    try await searchIndex.synchronize(documents: snapshot)
+                } else {
+                    try await searchIndex.rebuild(documents: snapshot) { [weak self] completed, total in
+                        guard completed == total || completed.isMultiple(of: max(1, total / 100)) else { return }
+                        Task { @MainActor in
+                            guard self?.searchIndexOperationID == token else { return }
+                            self?.searchIndexProgress = total > 0 ? Double(completed) / Double(total) : 1
+                        }
                     }
                 }
-                // A recording or edit can finish while the snapshot is being indexed.
-                let currentIDs = Set(documents.map(\.id))
-                let original = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.id, $0) })
-                searchIndexDirtyIDs.formUnion(documents.filter { original[$0.id] != $0 }.map(\.id))
-                searchIndexDeletedIDs.formUnion(Set(snapshot.map(\.id)).subtracting(currentIDs))
-                drainSearchIndexChanges()
-                searchIndexStatistics = try await searchIndex.statistics()
-                searchContentRevision &+= 1
-                if searchIndexOperationID == token {
-                    searchIndexMessage = preferences.interfaceLanguage.text("검색 색인을 최신 상태로 만들었습니다.", "Search index is up to date.")
+                let statistics = try await searchIndex.statistics()
+                guard token == searchIndexOperationID else { return }
+                searchIndexStatistics = statistics
+                if forceRebuild {
+                    searchIndexMessage = preferences.interfaceLanguage.text("검색 색인을 다시 만들었습니다.", "Search index rebuilt.")
                 }
             } catch {
-                if searchIndexOperationID == token {
-                    searchIndexMessage = Task.isCancelled
-                        ? preferences.interfaceLanguage.text("색인 생성을 취소했습니다. 기존 색인은 유지됩니다.", "Indexing cancelled. The previous index is preserved.")
-                        : error.localizedDescription
+                guard token == searchIndexOperationID else { return }
+                if Task.isCancelled {
+                    searchIndexMessage = preferences.interfaceLanguage.text("색인 갱신을 취소했습니다.", "Index update cancelled.")
+                } else {
+                    searchIndexStatistics = nil
+                    searchIndexMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage)
                 }
             }
-            guard searchIndexOperationID == token else { return }
-            searchIndexOperationID = UUID()
-            searchIndexProgress = nil
-            searchIndexOperation = nil
+            finishSearchIndexOperation(token)
         }
     }
 
@@ -78,25 +67,40 @@ extension WorkspaceModel {
     func clearSearchIndex() {
         guard let searchIndex else { return }
         let previous = searchIndexOperation
+        let previousUpdates = searchIndexUpdateTask
         previous?.cancel()
         let token = UUID()
         searchIndexOperationID = token
         searchIndexProgress = 0
+        searchIndexMessage = nil
         searchIndexOperation = Task {
             await previous?.value
+            await previousUpdates?.value
+            guard token == searchIndexOperationID else { return }
             do {
                 try await searchIndex.clear()
                 let statistics = try await searchIndex.statistics()
                 guard token == searchIndexOperationID else { return }
                 searchIndexStatistics = statistics
-                searchContentRevision &+= 1
-                searchIndexMessage = preferences.interfaceLanguage.text("색인을 삭제했습니다. 녹음과 문서는 그대로 보관됩니다.", "Index removed. Recordings and documents are unchanged.")
-            } catch { searchIndexMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
-            guard searchIndexOperationID == token else { return }
-            searchIndexOperationID = UUID()
-            searchIndexProgress = nil
-            searchIndexOperation = nil
+                searchIndexDirtyIDs.removeAll()
+                searchIndexDeletedIDs.removeAll()
+                searchIndexMessage = preferences.interfaceLanguage.text("색인을 삭제했습니다. 다음 실행 때 다시 만듭니다.", "Index removed. Sift will recreate it at the next launch.")
+            } catch {
+                guard token == searchIndexOperationID else { return }
+                searchIndexStatistics = nil
+                searchIndexMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage)
+            }
+            finishSearchIndexOperation(token)
         }
+    }
+
+    private func finishSearchIndexOperation(_ token: UUID) {
+        guard token == searchIndexOperationID else { return }
+        searchIndexOperationID = UUID()
+        searchIndexProgress = nil
+        searchIndexOperation = nil
+        searchContentRevision &+= 1
+        drainSearchIndexChanges()
     }
 
     func scheduleSearchIndexUpdate(id: UUID) {
@@ -113,22 +117,29 @@ extension WorkspaceModel {
         drainSearchIndexChanges()
     }
 
+    private var hasPendingSearchIndexWrites: Bool {
+        searchIndexDirtyIDs.contains(where: { $0 != recordingID }) || !searchIndexDeletedIDs.isEmpty
+    }
+
     private func drainSearchIndexChanges() {
-        guard let searchIndex, searchIndexUpdateTask == nil else { return }
+        guard let searchIndex, searchIndexStatistics?.isReady == true, searchIndexOperation == nil,
+              searchIndexUpdateTask == nil, hasPendingSearchIndexWrites else { return }
         searchIndexUpdateTask = Task {
-            var completed = false
             defer {
                 searchIndexUpdateTask = nil
-                if completed && (searchIndexDirtyIDs.contains(where: { $0 != recordingID }) || !searchIndexDeletedIDs.isEmpty) { drainSearchIndexChanges() }
+                drainSearchIndexChanges()
             }
             do {
                 try await Task.sleep(for: .milliseconds(250))
-                while searchIndexDirtyIDs.contains(where: { $0 != recordingID }) || !searchIndexDeletedIDs.isEmpty {
+                while searchIndexOperation == nil && hasPendingSearchIndexWrites {
                     for id in Array(searchIndexDeletedIDs) {
+                        guard searchIndexOperation == nil else { return }
+                        guard searchIndexDeletedIDs.contains(id) else { continue }
                         try await searchIndex.remove(id: id)
                         searchIndexDeletedIDs.remove(id)
                     }
                     for id in Array(searchIndexDirtyIDs) where id != recordingID {
+                        guard searchIndexOperation == nil else { return }
                         guard let document = documents.first(where: { $0.id == id }) else {
                             searchIndexDirtyIDs.remove(id)
                             continue
@@ -139,9 +150,12 @@ extension WorkspaceModel {
                 }
                 let token = searchIndexOperationID
                 let statistics = try await searchIndex.statistics()
-                if token == searchIndexOperationID { searchIndexStatistics = statistics }
-                completed = true
-            } catch { searchIndexMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
+                if token == searchIndexOperationID && searchIndexOperation == nil { searchIndexStatistics = statistics }
+            } catch {
+                guard searchIndexOperation == nil else { return }
+                searchIndexStatistics = nil
+                searchIndexMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage)
+            }
         }
     }
 
@@ -152,18 +166,23 @@ extension WorkspaceModel {
                 LibrarySearchItem(id: $0.id, title: $0.title, snippet: "", field: "title", time: nil)
             }
         }
-        if let searchIndex, searchIndexStatistics?.isReady == true {
+        if let searchIndex, searchIndexOperation == nil, searchIndexStatistics?.isReady == true {
             do {
                 let revision = searchContentRevision
-                let indexed = try await searchIndex.search(query, limit: 40)
-                if revision != searchContentRevision { return await currentMatches(query) }
                 var fresh = searchIndexDirtyIDs
                 if let recordingID { fresh.insert(recordingID) }
+                // Fetch enough candidates to replace stale hits excluded below. FTS caps results at 100.
+                let candidateLimit = 40 + fresh.count + searchIndexDeletedIDs.count
+                if candidateLimit > 100 { return await currentMatches(query) }
+                let indexed = try await searchIndex.search(query, limit: candidateLimit)
+                if revision != searchContentRevision || searchIndexOperation != nil { return await currentMatches(query) }
                 let ids = Set(documents.map(\.id))
                 let hits = indexed.filter { ids.contains($0.recordingID) && !fresh.contains($0.recordingID) }.map {
                     LibrarySearchItem(id: $0.recordingID, title: $0.title, snippet: $0.snippet, field: $0.matchField, time: $0.time)
                 }
+                guard !fresh.isEmpty else { return Array(hits.prefix(40)) }
                 let current = await currentMatches(query, restrictedTo: fresh)
+                if revision != searchContentRevision { return await currentMatches(query) }
                 return Array((current + hits).prefix(40))
             } catch { searchIndexMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
         }
@@ -182,9 +201,9 @@ extension WorkspaceModel {
                                                   restrictedTo ids: Set<UUID>?) -> [LibrarySearchItem] {
         let matches = LibrarySearchIndex.matcher(for: query)
         var result: [LibrarySearchItem] = []
-        for document in documents.sorted(by: { $0.updatedAt > $1.updatedAt }) {
+        let candidates = ids.map { ids in documents.filter { ids.contains($0.id) } } ?? documents
+        for document in candidates.sorted(by: { $0.updatedAt > $1.updatedAt }) {
             if Task.isCancelled || result.count >= 40 { break }
-            guard ids == nil || ids!.contains(document.id) else { continue }
             let fields: [(String, String, Double?)] = [("title", document.title, nil), ("notes", document.notes, nil), ("summary", document.summary, nil)]
                 + document.tags.map { ("tags", $0, nil) } + (document.displaySegments + document.unmatchedEdits).map { ("transcript", $0.text, $0.start) }
             guard let field = fields.first(where: { matches($0.1) }) else { continue }

@@ -15,13 +15,13 @@ extension MCPRequestHandler {
             tool("list_recordings", "List recording metadata, newest first.", page),
             tool("search_recordings", "Find recordings by title, transcript, summary, notes or tags.", page.merging(["query": ["type": "string"]]) { $1 }, ["query"]),
             tool("get_recording", "Read metadata, bounded notes and collection counts for one recording.", ["recording_id": id], ["recording_id"]),
-            tool("get_transcript", "Read timestamped segments. Follow nextCursor to the end; a long segment can span pages with the same ID. view=all includes every stored revision.", transcript, ["recording_id"]),
+            tool("get_transcript", "Read timestamped segments. The display view adds displaySpeaker for the reader's localized speaker label. view=all includes every stored revision. Follow nextCursor to the end. A long segment can span pages with the same ID.", transcript, ["recording_id"]),
             tool("get_summary", "Read the saved summary. Follow nextCursor for remaining text.", ["recording_id": id, "cursor": cursor], ["recording_id"]),
             tool("get_audio", "List original audio asset IDs, local paths and resource URIs. Read an audio resource explicitly for bytes (2 MiB maximum).", recordingPage, ["recording_id"])
         ]
     }
 
-    func callTool(_ params: Object) throws -> Object {
+    func callTool(_ params: Object, language: InterfaceLanguage) throws -> Object {
         guard let name = params["name"] as? String else { throw Failure.params("Missing tool name.") }
         let args = try Self.object(params["arguments"])
         do {
@@ -43,7 +43,7 @@ extension MCPRequestHandler {
                     throw Failure.params("Provide a valid recording_id.")
                 }
                 let doc = try store.load(id: id)
-                payload = try recordingPayload(doc, tool: name, args: args)
+                payload = try recordingPayload(doc, tool: name, args: args, language: language)
             default: throw Failure.params("Unknown tool.")
             }
             let data = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
@@ -69,7 +69,7 @@ extension MCPRequestHandler {
         return result
     }
 
-    private func recordingPayload(_ doc: RecordingDocument, tool: String, args: Object) throws -> Object {
+    private func recordingPayload(_ doc: RecordingDocument, tool: String, args: Object, language: InterfaceLanguage) throws -> Object {
         switch tool {
         case "get_recording":
             var info = Self.metadata(doc)
@@ -97,11 +97,11 @@ extension MCPRequestHandler {
                         "uri": Self.uri(doc.id, "audio/\(asset.id)")]
             }
         default:
-            return try transcriptPage(doc, args: args)
+            return try transcriptPage(doc, args: args, language: language)
         }
     }
 
-    private func transcriptPage(_ doc: RecordingDocument, args: Object) throws -> Object {
+    private func transcriptPage(_ doc: RecordingDocument, args: Object, language: InterfaceLanguage) throws -> Object {
         let view = args["view"] ?? "display"
         let segments: [TranscriptSegment]
         switch view as? String {
@@ -111,6 +111,7 @@ extension MCPRequestHandler {
             segments = doc.segments.filter { $0.origin.rawValue == name }
         default: throw Failure.params("Unknown transcript view.")
         }
+        let labels = view as? String == "display" ? TranscriptSpeakerLabels(segments: segments) : nil
         let cursor = try Self.cursor(args).split(separator: ".", omittingEmptySubsequences: false)
         guard cursor.count == 1 || cursor.count == 2 else { throw Failure.params("Invalid transcript cursor.") }
         var index = try Self.index(cursor[0])
@@ -128,6 +129,8 @@ extension MCPRequestHandler {
                                  "text": chunk.text, "textByteOffset": offset, "origin": segment.origin.rawValue, "isFinal": segment.isFinal]
             entry["speakerID"] = segment.speakerID.map { Self.brief($0) }
             entry["speakerName"] = segment.speakerName.map { Self.brief($0) }
+            entry["speakerNameIsUserEdited"] = segment.speakerNameIsUserEdited
+            entry["displaySpeaker"] = labels?.name(for: segment, language: language).map { Self.brief($0) }
             entry["revisionID"] = segment.revisionID?.uuidString
             entry["parentSegmentID"] = segment.parentSegmentID?.uuidString
             entries.append(entry)

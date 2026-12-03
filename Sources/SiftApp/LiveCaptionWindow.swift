@@ -43,7 +43,7 @@ struct LiveCaptionWindow: View {
                     Button(language.text("확인", "OK")) { workspace.dismissCaptureInterruption() }
                         .controlSize(.small).accessibilityLabel(language.text("녹음 중단 알림 닫기", "Dismiss recording interruption"))
                 } else if capture.isRecording || preparing {
-                    Button(workspace.recordingActionTitle) { Task { await workspace.stopRecording() } }.controlSize(.small).disabled(workspace.stoppingRecording)
+                    Button(workspace.recordingActionTitle) { Task { await workspace.stopRecording() } }.buttonStyle(ReaderButtonStyle(destructive: true)).disabled(workspace.stoppingRecording)
                 }
             }
             ScrollView {
@@ -52,8 +52,8 @@ struct LiveCaptionWindow: View {
                         Text(emptyState)
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(workspace.liveSegments.suffix(3)) { segment in
-                        Text(segment.text).foregroundStyle(segment.isFinal ? Color.primary : .secondary).textSelection(.enabled)
+                    ForEach(TranscriptParagraph.group(Array(workspace.liveSegments.suffix(20))).suffix(2)) { paragraph in
+                        Text(paragraph.text).foregroundStyle(Color.primary).textSelection(.enabled)
                     }
                 }.font(.system(size: 20, weight: .medium)).lineSpacing(6).frame(maxWidth: .infinity, alignment: .leading)
             }.defaultScrollAnchor(.bottom)

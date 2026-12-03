@@ -80,3 +80,22 @@ Demonstrate real local model inference, visible incremental text before stop, im
 - The two-hour controlled trial and power comparison remain deferred; this lecture does not replace those controlled measurements.
 
 - The user subsequently explicitly selected in-person microphone capture and continued recording until they manually stop it. The earlier bounded test had finished before this answer arrived. On reinspection a recording was already active; the agent preserved it, verified advancing elapsed time and live captions, and left it running. Do not stop, quit or replace the app while that user-controlled recording continues.
+
+## 2026-12-03 afternoon — readability, controls and task models
+
+- Preserve raw segments and originals; combine continuous same-speaker fragments into readable sentence/paragraph presentation.
+- Show Speaker 1 / Speaker 2 (화자 1 / 화자 2), not estimated-speaker labels; preserve manual names.
+- Add a persistent timeline visibility toggle.
+- Refine Summary / Latest captions placement, margins and containment; use a Codex-like recorder widget and clear Stop control.
+- Refine related lecture-material presentation.
+- Cmd+K uses an automatically maintained default index; remove manual index creation from the search surface and retain maintenance in Settings.
+- Configure summary execution independently from local transcription, including API Luna. Fetch available provider models, allow selection and recommend a default without overwriting manual choices.
+- Support additional transcription languages with truthful model/resource download status.
+- Record and implement changes sequentially; independently evaluate, fix and repeat QA.
+- User explicitly permits stopping the current lecture recording. Silent QA remains required; two-hour uninterrupted/power measurements remain deferred.
+
+## 2026-12-03 afternoon — text seeking and compact reading window
+
+- Clicking transcript text moves to that passage's audio position; dragging/selecting text must remain reliable and must not seek.
+- Collapsing the sidebar must permit a narrower window.
+- Extend scrolling behind the floating glass playback surface; refine the scrollbar rather than stopping it above the player.

@@ -83,3 +83,19 @@ The older checklist below records the original preview's evidence. [Current loca
 - [x] Create the public GitHub repository and add a workflow for macOS tests, packaging and a helper smoke test.
 - [x] Publish the integrated source. The initial revision passed GitHub Actions tests, packaging and MCP checks; final follow-up results are linked in the verification record.
 - [x] Verify the installed app at `/Applications/Sift.app` and its bundled helper. Test tag persistence while quitting with the editor open, strict signature validation and the installed MCP protocol.
+
+## Afternoon refinement — 2026-12-03
+
+- [x] Stop the open lecture and verify its saved state from metadata on the previously installed build.
+- [x] Group compatible transcript segments for reading. Keep original timing, text and edit history. Project matched corrections onto the selected revision’s speaker and timing.
+- [x] Number anonymous speakers in display order, carry explicit manual-name provenance, and persist the Timeline toggle.
+- [x] Keep document actions in the reading column, make the sidebar recorder and Stop distinct, and expose reference text in the document.
+- [x] Build and maintain the search index automatically. Keep ⌘K available while indexing and after removal. Put maintenance controls in Settings.
+- [x] Route local/API summaries independently of local live captions. Add task-specific model discovery, recommended defaults, manual choice and per-recording consent.
+- [x] Offer automatic detection and 16 named recording languages. Show installation status for their shared multilingual model.
+- [x] Implement source-segment click-to-seek, native cross-paragraph selection in saved transcripts and full-text copy while recording. Live drag selection stays within one paragraph.
+- [x] Lower the collapsed minimum width to 620 points and let document tabs scroll behind and clear the glass player.
+- [x] Complete independent UX, reliability and agy source reviews and repeat native interaction tests on the earlier packaged candidate. Its full suite counted 304 passes and 18 skips. [Reader evidence and scope](docs/reader-refinement.md#verification-and-delivery)
+- [x] Verify the final revision with 313 passing Swift tests, 18 optional skips, package/signature/MCP checks and silent native cross-paragraph selection/copy.
+- [ ] Complete the final native edit-target/manual-name workflow and installation checks.
+- [ ] Install the verified package, check its hash and saved library, publish the revision and verify hosted CI.

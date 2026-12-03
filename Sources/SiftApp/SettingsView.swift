@@ -39,6 +39,7 @@ struct SettingsView: View {
     @EnvironmentObject private var model: WorkspaceModel
     @Environment(\.interfaceLanguage) private var language
     @AppStorage(SettingsPage.defaultsKey) private var page: SettingsPage = .general
+    @StateObject private var modelListing = ProviderModelListing()
     @State private var confirmSettingsRecovery = false
 
     var body: some View {
@@ -91,6 +92,7 @@ struct SettingsView: View {
                 .id(page)
             }
         }
+        .environmentObject(modelListing)
         .tint(.primary)
         .navigationTitle(language.text("Sift 설정", "Sift Settings"))
         .alert(language.text("설정을 백업하고 복구할까요?", "Back up and reset settings?"), isPresented: $confirmSettingsRecovery) {
@@ -134,16 +136,7 @@ struct SettingsView: View {
                 }
             }
             Divider()
-            SettingsSection(title: language.text("전사 언어", "Transcription language"),
-                            detail: language.text("녹음에서 인식할 언어를 선택하세요.", "Choose the language spoken in your recordings.")) {
-                VStack(spacing: 2) {
-                    SettingsChoice(title: "한국어", selected: model.preferences.language == .ko) { model.preferences.language = .ko }
-                    SettingsChoice(title: "English", selected: model.preferences.language == .en) { model.preferences.language = .en }
-                    SettingsChoice(title: language.text("자동 감지", "Detect automatically"),
-                                   detail: language.text("한국어와 영어를 섞어 쓰는 녹음에도 사용할 수 있습니다.", "Use this for recordings that mix Korean and English."),
-                                   selected: [.auto, .mixed].contains(model.preferences.language)) { model.preferences.language = .auto }
-                }
-            }
+            SettingsRecognitionLanguage()
         }
     }
 

@@ -431,7 +431,7 @@ extension LocalWorkspaceController {
         "다른 로컬 모델 작업이 진행 중입니다.": "Another on-device model task is in progress.",
         "유효한 16 kHz 오디오 또는 녹음 시간을 읽을 수 없습니다.": "Could not read the 16 kHz audio or its timestamp.",
         "이미 종료된 실시간 전사 세션입니다.": "This live transcription session has ended.",
-        "전사 언어는 한국어, 영어 또는 자동 감지를 선택해 주세요.": "Choose Korean, English, or automatic detection for transcription.",
+        "녹음 설정에서 지원하는 전사 언어를 선택해 주세요.": "Choose a supported transcription language in Recording settings.",
         "로컬 모델을 설치할 디스크 공간이 부족합니다.": "There is not enough disk space to install the on-device model.",
         "마이크 구성이 변경되어 녹음이 중단되었습니다. 입력 장치를 확인해 주세요.": "Recording stopped because the microphone configuration changed. Check the input device.",
         "시스템 오디오 채널 형식이 변경되어 녹음을 중단했습니다.": "Recording stopped because the system audio channel format changed.",

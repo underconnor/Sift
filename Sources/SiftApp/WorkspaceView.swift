@@ -13,6 +13,7 @@ struct WorkspaceView: View {
     @State private var showingPendingResults = false
     @State private var lastTabs: [UUID: DocumentTab] = [:]
     @State private var collapsedCategories: Set<UUID?> = []
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @FocusState private var searching: Bool
     @FocusState private var focusedRecording: UUID?
 
@@ -23,7 +24,7 @@ struct WorkspaceView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
                 .navigationSplitViewColumnWidth(min: 207, ideal: 248, max: 330)
         } detail: {
@@ -71,7 +72,8 @@ struct WorkspaceView: View {
                 }
             }
         }
-        .sheet(isPresented: Binding(get: { model.showCloudConsent }, set: { if !$0 { model.dismissCloudConsent() } })) {
+        .frame(minWidth: columnVisibility == .detailOnly ? 620 : 960, minHeight: 642)
+        .sheet(isPresented: Binding(get: { model.showCloudConsent }, set: { if !$0 { model.dismissCloudConsent() } }), onDismiss: { model.presentNextSummaryConsent() }) {
             CloudConsentView().environmentObject(model).siftInterfaceLanguage(model.preferences.interfaceLanguage)
         }
         .sheet(isPresented: $model.showCommandSearch) {
@@ -125,14 +127,7 @@ struct WorkspaceView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 7) {
-                Button(action: recordingAction) {
-                    Label(model.recordingActionTitle, systemImage: model.recordingID == nil ? "record.circle" : (model.recordingNeedsSave ? "arrow.clockwise" : "stop.circle.fill"))
-                        .labelStyle(SidebarLabelStyle()).font(.system(size: 14, weight: .medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 9).frame(height: 34).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .disabled(model.stoppingRecording)
-                    .foregroundStyle(model.recordingID == nil ? Color.primary : .red)
+                SidebarRecorderWidget(action: recordingAction, showRecording: { if let id = model.recordingID { select(id) } })
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass").fontWeight(.medium).foregroundStyle(.secondary)
                     TextField(language.text("녹음 검색", "Search recordings"), text: $model.search).textFieldStyle(.plain)

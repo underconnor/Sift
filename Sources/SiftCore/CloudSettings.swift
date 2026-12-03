@@ -49,6 +49,17 @@ public struct CloudPreset: Hashable, Identifiable, Sendable {
     public let supportsReferences: Bool
     public let deprecationDate: String?
     public let minuteRate, inputRate, outputRate: Double
+    /// Designated defaults for Sift's supported provider adapters. An absent model
+    /// never promotes the next account result, which may have a different price.
+    public var isRecommendedForProvider: Bool {
+        switch (provider, kind) {
+        case (.openAI, .summary): id == "gpt-6-luna"
+        case (.anthropic, .summary): id == "claude-sonnet-5-5"
+        case (.openAI, .transcription): id == "gpt-transcribe"
+        case (.deepgram, .transcription): id == "nova-3"
+        default: false
+        }
+    }
     public var rateDate: String { "2026-12-03" }
     public var pricingURL: URL {
         switch provider {

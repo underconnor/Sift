@@ -3,10 +3,15 @@ import CryptoKit
 
 public enum LocalEngineChoice: String, Codable, CaseIterable, Sendable { case whisperKit }
 public enum LocalQuality: String, Codable, CaseIterable, Sendable { case fast, balanced, quality }
+public enum SummaryExecution: String, Codable, CaseIterable, Sendable { case onDevice, api }
 public enum LocalLanguage: String, Codable, CaseIterable, Sendable {
-    case ko, en, auto, mixed
+    case ko, en, auto, mixed, ja, zh, es, fr, de, it, pt, vi, th, id, hi, ar, ru, nl
 
     public var inferenceCode: String { self == .mixed ? LocalLanguage.auto.rawValue : rawValue }
+    public func displayName(in language: InterfaceLanguage) -> String {
+        if self == .auto || self == .mixed { return language.text("자동 감지", "Detect automatically") }
+        return language.locale.localizedString(forLanguageCode: rawValue) ?? rawValue
+    }
 }
 
 public enum LocalModelSelection: Codable, Hashable, Sendable {
@@ -92,6 +97,7 @@ public struct SiftPreferences: Hashable, Codable, Sendable {
     public var summaryAfterStop = true
     public var autoTitle = true
     public var summaryModelID = "automatic"
+    public var summaryExecution: SummaryExecution = .onDevice
     public var diarizationEnabled = true
     public var interfaceLanguage: InterfaceLanguage = .ko
     public var cloud = CloudPreferences()
@@ -112,6 +118,7 @@ public struct SiftPreferences: Hashable, Codable, Sendable {
         summaryAfterStop = try fields.decodeIfPresent(Bool.self, forKey: .summaryAfterStop) ?? summaryAfterStop
         autoTitle = try fields.decodeIfPresent(Bool.self, forKey: .autoTitle) ?? autoTitle
         summaryModelID = try fields.decodeIfPresent(String.self, forKey: .summaryModelID) ?? summaryModelID
+        summaryExecution = try fields.decodeIfPresent(SummaryExecution.self, forKey: .summaryExecution) ?? summaryExecution
         diarizationEnabled = try fields.decodeIfPresent(Bool.self, forKey: .diarizationEnabled) ?? diarizationEnabled
         interfaceLanguage = try fields.decodeIfPresent(InterfaceLanguage.self, forKey: .interfaceLanguage) ?? interfaceLanguage
         cloud = try fields.decodeIfPresent(CloudPreferences.self, forKey: .cloud) ?? cloud

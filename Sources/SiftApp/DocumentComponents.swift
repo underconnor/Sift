@@ -63,7 +63,7 @@ enum SiftTypography {
 
 extension View {
     func documentColumn() -> some View {
-        frame(maxWidth: 740, alignment: .leading)
+        frame(maxWidth: 900, alignment: .leading)
             .padding(.horizontal, 28)
             .frame(maxWidth: .infinity)
     }
@@ -149,35 +149,39 @@ struct TranscriptPassage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let segment: TranscriptSegment
     let query: String
+    let speakerName: String?
+    let showsTimeline: Bool
     let isRecording: Bool
     let isPlaying: Bool
     let canPlay: Bool
     let canEdit: Bool
     let play: () -> Void
     let edit: () -> Void
-    let rename: () -> Void
+    let rename: (() -> Void)?
     let inspect: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
-                if let speaker = segment.visibleSpeaker(in: language) {
+                if let speaker = speakerName {
                     Text(speaker).font(SiftTypography.secondary.weight(.semibold))
                         .lineLimit(1).truncationMode(.middle)
-                        .contextMenu { if segment.speakerID != nil { renameButton } }
+                        .contextMenu { if segment.speakerID != nil, rename != nil { renameButton } }
                 }
+                if showsTimeline {
                 Button(durationLabel(segment.start), action: play)
                     .font(SiftTypography.secondary.monospacedDigit()).foregroundStyle(.secondary)
                     .buttonStyle(.plain).disabled(!canPlay)
                     .accessibilityLabel(language.text("\(durationLabel(segment.start))부터 재생", "Play from \(durationLabel(segment.start))"))
                     .help(language.text("이 시점부터 재생", "Play from here"))
+                }
                 if !segment.isFinal { Text(isRecording ? language.text("인식 중", "Listening") : language.text("실시간 자막 · 미확정", "Live caption · provisional")).font(SiftTypography.secondary).foregroundStyle(.secondary) }
                 else if segment.origin == .edited { Text(language.text("수정됨", "Edited")).font(SiftTypography.secondary).foregroundStyle(.secondary) }
                 else if segment.origin == .live { Text(language.text("실시간 자막", "Live caption")).font(SiftTypography.secondary).foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
                 Menu {
                     editButton
-                    if segment.speakerID != nil { renameButton }
+                    if segment.speakerID != nil, rename != nil { renameButton }
                     if let inspect { Button(language.text("원래 발화 보기…", "View original passage…"), systemImage: "clock.arrow.circlepath", action: inspect) }
                 } label: { Image(systemName: "ellipsis").fontWeight(.semibold).frame(width: 26, height: 22) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -206,7 +210,7 @@ struct TranscriptPassage: View {
     }
 
     private var renameButton: some View {
-        Button(language.text("화자 이름 바꾸기…", "Rename speaker…"), systemImage: "person", action: rename).disabled(!canEdit)
+        Button(language.text("화자 이름 바꾸기…", "Rename speaker…"), systemImage: "person", action: rename ?? {}).disabled(!canEdit)
     }
 
     private var highlightedText: AttributedString {
@@ -220,25 +224,6 @@ struct TranscriptPassage: View {
             start = range.upperBound
         }
         return text
-    }
-}
-
-extension TranscriptSegment {
-    var visibleSpeaker: String? { visibleSpeaker(in: .ko) }
-
-    func visibleSpeaker(in language: InterfaceLanguage) -> String? {
-        let trimmed = speakerName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let speakerID, speakerID.hasPrefix("local-"), let suffix = speakerID.split(separator: "-").last,
-           trimmed == "화자 \(suffix)" { return language.text("추정 화자 \(suffix)", "Estimated speaker \(suffix)") }
-        if let speakerID, speakerID.hasPrefix("part-"),
-           let separator = speakerID.firstIndex(of: ":") {
-            let part = String(speakerID[speakerID.index(speakerID.startIndex, offsetBy: 5)..<separator])
-            let speaker = String(speakerID[speakerID.index(after: separator)...])
-            if trimmed == "구간 \(part) · 화자 \(speaker)" {
-                return language.text("구간 \(part) · 화자 \(speaker)", "Part \(part) · Speaker \(speaker)")
-            }
-        }
-        return (trimmed?.isEmpty == false ? trimmed : speakerID)
     }
 }
 

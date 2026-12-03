@@ -47,11 +47,12 @@ public actor LocalTranscriptionEngine {
         }
     }
 
-    private static func language(_ value: String) throws -> String? {
+    static func language(_ value: String) throws -> String? {
         let tag = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if tag.isEmpty || tag == "auto" { return nil }
         let code = String(tag.prefix { $0 != "-" && $0 != "_" })
-        guard code == "ko" || code == "en" else { throw LocalSpeechError.unsupportedLanguage }
+        guard let selection = LocalLanguage(rawValue: code), selection.inferenceCode != "auto",
+              Constants.languageCodes.contains(code) else { throw LocalSpeechError.unsupportedLanguage }
         return code
     }
 

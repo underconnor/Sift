@@ -36,6 +36,7 @@ final class WorkspaceModel: ObservableObject {
     @Published var search = ""
     @Published var transcriptSearch = ""
     @Published var showCommandSearch = false
+    @Published var transcriptEditorID: UUID?
     @Published var searchIndexStatistics: SearchIndexStatistics?
     @Published var searchIndexProgress: Double?
     @Published var searchIndexMessage: String?
@@ -55,6 +56,7 @@ final class WorkspaceModel: ObservableObject {
     @Published var showRecordingSetup = false
     @Published var showCategorySetup = false
     @Published var showCloudConsent = false
+    let summaryConsentQueue = SummaryConsentQueue()
     @Published private(set) var captureInterruption: String?
     @Published var errorMessage: String?
     @Published var activityMessage: String?
@@ -283,6 +285,7 @@ final class WorkspaceModel: ObservableObject {
         do {
             guard let store else { return false }
             documents.append(try store.load(id: id))
+            scheduleSearchIndexUpdate(id: id)
             return true
         } catch {
             errorMessage = preferences.interfaceLanguage.text("문서를 다시 열지 못했습니다. 원래 위치로 복원한 뒤 저장을 다시 시도해 주세요.", "Could not reopen the document. Restore its original location and retry saving.")
@@ -312,6 +315,7 @@ final class WorkspaceModel: ObservableObject {
             catch {
                 if id != recordingID && ((error as? LibraryError) == .missingRecording || (error as? POSIXError)?.code == .ENOENT) {
                     documents.removeAll { $0.id == id }
+                    scheduleSearchIndexDeletion(id: id)
                     if selection == id { selection = nil; stopPlayback() }
                 }
                 errorMessage = preferences.interfaceLanguage.text("저장하지 못했습니다: ", "Could not save: ") + error.localizedDescription
@@ -324,7 +328,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func startRecording(title: String) async {
-        guard !startingRecording, !stoppingRecording, !capture.isRecording, recordingID == nil, let store else { return }
+        guard transcriptEditorID == nil, !startingRecording, !stoppingRecording, !capture.isRecording, recordingID == nil, let store else { return }
         startingRecording = true
         let preparation = Task { await prepareRecording(title: title, store: store) }
         recordingPreparation = preparation
@@ -538,6 +542,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func importAudio() {
+        guard transcriptEditorID == nil else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio]
         panel.allowsMultipleSelection = false
@@ -573,7 +578,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func attachReferences() {
-        guard let id = selection, let store else { return }
+        guard transcriptEditorID == nil, let id = selection, let store else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType.pdf, .plainText, UTType(filenameExtension: "md"), UTType(filenameExtension: "pptx")].compactMap { $0 }
         panel.allowsMultipleSelection = true
@@ -587,7 +592,8 @@ final class WorkspaceModel: ObservableObject {
             defer {
                 busyRecordings.remove(id)
                 referenceWork.remove(id)
-                Self.hasActiveWork = recordingID != nil || !busyRecordings.isEmpty
+                Self.hasActiveWork = recordingID != nil || !busyRecordings.isEmpty || !pendingCloudSaves.isEmpty
+                offerQueuedSummaryConsent()
             }
             for url in urls {
                 do {
@@ -639,8 +645,8 @@ final class WorkspaceModel: ObservableObject {
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
         panel.nameFieldStringValue = document.title + ".md"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let transcript = document.exportTranscript()
         let language = preferences.interfaceLanguage
+        let transcript = document.exportTranscript(language: language)
         let text = "# \(document.title)\n\n\(document.summary)\n\n## \(language.text("전사", "Transcript"))\n\n\(transcript)\n\n## \(language.text("메모", "Notes"))\n\n\(document.notes)\n"
         do { try text.write(to: url, atomically: true, encoding: .utf8) }
         catch { errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }

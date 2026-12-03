@@ -67,9 +67,7 @@ struct CommandSearchView: View {
                 Spacer()
                 if model.searchIndexProgress != nil {
                     ProgressView().controlSize(.mini)
-                    Text(language.text("색인 생성 중", "Indexing"))
-                } else if model.searchIndexStatistics?.isReady != true {
-                    Button(language.text("검색 색인 만들기", "Build search index")) { model.rebuildSearchIndex() }.buttonStyle(.plain)
+                    Text(language.text("색인 갱신 중", "Updating index"))
                 } else {
                     Label(language.text("이 Mac에서 검색", "Searches this Mac"), systemImage: "internaldrive")
                 }

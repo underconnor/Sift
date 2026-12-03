@@ -12,7 +12,7 @@ enum LocalSpeechError: LocalizedError {
         case .busy: return "다른 로컬 모델 작업이 진행 중입니다."
         case .invalidAudio: return "유효한 16 kHz 오디오 또는 녹음 시간을 읽을 수 없습니다."
         case .closed: return "이미 종료된 실시간 전사 세션입니다."
-        case .unsupportedLanguage: return "전사 언어는 한국어, 영어 또는 자동 감지를 선택해 주세요."
+        case .unsupportedLanguage: return "녹음 설정에서 지원하는 전사 언어를 선택해 주세요."
         case .diskSpace: return "로컬 모델을 설치할 디스크 공간이 부족합니다."
         case .download(let status): return "모델 서버에서 파일을 받을 수 없습니다 (HTTP \(status))."
         }

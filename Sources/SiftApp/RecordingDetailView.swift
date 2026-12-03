@@ -9,8 +9,14 @@ struct RecordingDetailView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     let document: RecordingDocument
+    @AppStorage("showTranscriptTimeline") private var showsTimeline = false
+    @State private var focusedReaderParagraphID: UUID?
+    @State private var editedParagraph: TranscriptParagraph?
+    @State private var paragraphDrafts: [UUID: String] = [:]
     @State private var renameSpeakerID: String?
+    @State private var renamedSpeakerSegment: TranscriptSegment?
     @State private var speakerName = ""
+    @State private var speakerOriginalName = ""
     @State private var editedSegmentID: UUID?
     @State private var editedText = ""
     @State private var tagDraft = ""
@@ -30,9 +36,17 @@ struct RecordingDetailView: View {
     private var recording: Bool { model.recordingID == document.id }
     private var busy: Bool { model.busyRecordings.contains(document.id) }
     private var localActionUnavailable: Bool { model.recordingID != nil || busy || model.localBusy || model.pendingCloudSaves[document.id] != nil }
+    private var summaryActionUnavailable: Bool {
+        model.preferences.summaryExecution == .api
+            ? recording || busy || model.pendingCloudSaves[document.id] != nil
+            : localActionUnavailable
+    }
+    private var speakerLabels: TranscriptSpeakerLabels { TranscriptSpeakerLabels(segments: document.displaySegments + document.unmatchedEdits) }
+    private var playerClearance: CGFloat { !document.audioFiles.isEmpty && !recording ? (showsTimeline ? 100 : 86) : 0 }
 
     var body: some View {
         VStack(spacing: 0) {
+            documentActions
             header
             if recording { ObservedCaptureView(capture: model.capture) { _ in recordingBar } }
             if let error = document.lastError,
@@ -121,56 +135,16 @@ struct RecordingDetailView: View {
                 case .context: contextualTranscript
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if !document.audioFiles.isEmpty, !recording {
-                let segments = document.displaySegments
-                ObservedPlaybackView(playback: model.playback) { player in
-                    playback(player, segments: segments)
+            .overlay(alignment: .bottom) {
+                if !document.audioFiles.isEmpty, !recording {
+                    ObservedPlaybackView(playback: model.playback) { player in
+                        playback(player, segments: document.displaySegments)
+                    }
                 }
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
         .tint(.primary)
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button(action: generateSummary) {
-                    Label(language.text("요약 생성", "Create summary"), systemImage: "text.badge.plus").labelStyle(.titleAndIcon)
-                }
-                .disabled(localActionUnavailable || document.displaySegments.isEmpty)
-                .help(model.summaryModelInstalled ? language.text("이 Mac에서 요약과 제목 생성", "Create a summary and title on this Mac") : language.text("설정에서 요약 모델을 다운로드하세요", "Download a summary model in Settings"))
-                Menu {
-                    if !recording {
-                        Button(language.text("로컬 모델로 다시 전사", "Transcribe again locally"), systemImage: "waveform") {
-                            if model.localModelInstalled { model.transcribeLocally() }
-                            else { showSettings(.models) }
-                        }
-                        .disabled(localActionUnavailable || document.audioFiles.isEmpty)
-                        Button(language.text("작은 목소리까지 다시 전사", "Include quiet speech"), systemImage: "ear") {
-                            if model.localModelInstalled { model.transcribeLocally(includeQuietSpeech: true) }
-                            else { showSettings(.models) }
-                        }
-                        .disabled(localActionUnavailable || document.audioFiles.isEmpty)
-                        .help(language.text("말소리 검출을 건너뜁니다. 잡음이 글자로 나타날 수 있습니다.", "Skips speech detection. Noise may appear as text."))
-                        if !document.attachments.isEmpty {
-                            Button(language.text("자료 용어를 참고해 다시 전사", "Transcribe with reference terms"), systemImage: "text.magnifyingglass") {
-                                if model.localModelInstalled { model.transcribeLocally(useReferences: true) }
-                                else { showSettings(.models) }
-                            }
-                            .disabled(localActionUnavailable || document.audioFiles.isEmpty)
-                        }
-                    }
-                    Button(language.text("전사 내보내기…", "Export transcript…"), systemImage: "square.and.arrow.up") { model.exportTranscript(document) }
-                    Button(language.text("전사 이력…", "Transcript history…"), systemImage: "clock.arrow.circlepath") { showingTranscriptHistory = true }
-                        .disabled(document.segments.isEmpty && document.contextualSegments.isEmpty && document.contextualHistory.isEmpty)
-                    Button(language.text("원본 폴더 열기", "Open original folder"), systemImage: "folder") { model.revealRecording(document) }
-                    Button(language.text("자료 첨부…", "Attach files…"), systemImage: "paperclip") { model.attachReferences() }.disabled(busy)
-                    Divider()
-                    Menu(language.text("API로 보내기…", "Send to an API…")) {
-                        Button(language.text("오디오 전사…", "Transcribe audio…")) { model.requestCloud(.transcribe) }.disabled(document.audioFiles.isEmpty)
-                        Button(language.text("전사 요약…", "Summarize transcript…")) { model.requestCloud(.summarize) }.disabled(document.displaySegments.isEmpty)
-                    }.disabled(recording || busy || model.pendingCloudSaves[document.id] != nil)
-                } label: { Label(language.text("녹음 작업", "Recording actions"), systemImage: "ellipsis") }
-            }
-        }
         .onAppear {
             let unsaved = DocumentTextWriter.shared.pending[document.id]
             tagDraft = unsaved?.tags ?? document.tags.joined(separator: ", ")
@@ -189,10 +163,17 @@ struct RecordingDetailView: View {
         .onChange(of: textFocus) { old, _ in if old != nil { flushText() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in flushText() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in flushText() }
-        .onDisappear { flushText(); saveTags() }
+        .onDisappear {
+            flushText(); saveTags()
+            if model.transcriptEditorID == document.id { model.transcriptEditorID = nil }
+        }
+        .onChange(of: editedParagraph?.id) { _, _ in updateEditorState() }
+        .onChange(of: editedSegmentID) { _, _ in updateEditorState() }
+        .onChange(of: renameSpeakerID) { _, _ in updateEditorState() }
         .sheet(isPresented: $showingTranscriptHistory) {
             TranscriptHistoryView(document: document).siftInterfaceLanguage(model.preferences.interfaceLanguage)
         }
+        .sheet(item: $editedParagraph, onDismiss: { updateEditorState(); model.offerQueuedSummaryConsent() }) { paragraph in paragraphEditor(paragraph) }
         .sheet(item: $inspectedEdit) { edit in
             if let parent = document.segments.first(where: { $0.id == edit.parentSegmentID }) {
                 VStack(alignment: .leading, spacing: 18) {
@@ -210,7 +191,7 @@ struct RecordingDetailView: View {
                 }.padding(24).frame(width: 450, height: 340)
             }
         }
-        .sheet(isPresented: Binding(get: { editedSegmentID != nil }, set: { if !$0 { editedSegmentID = nil } })) {
+        .sheet(isPresented: Binding(get: { editedSegmentID != nil }, set: { if !$0 { editedSegmentID = nil } }), onDismiss: { updateEditorState(); model.offerQueuedSummaryConsent() }) {
             VStack(alignment: .leading, spacing: 16) {
                 Text(language.text("전사 수정", "Edit transcript")).font(.title2.weight(.semibold))
                 Text(language.text("원래 전사는 이력에 보존됩니다.", "The original transcript is preserved in history.")).font(SiftTypography.secondary).foregroundStyle(.secondary)
@@ -233,7 +214,7 @@ struct RecordingDetailView: View {
                 }
             }.padding(28).frame(width: 500)
         }
-        .sheet(isPresented: Binding(get: { renameSpeakerID != nil }, set: { if !$0 { renameSpeakerID = nil } })) {
+        .sheet(isPresented: Binding(get: { renameSpeakerID != nil }, set: { if !$0 { renameSpeakerID = nil } }), onDismiss: { updateEditorState(); model.offerQueuedSummaryConsent() }) {
             VStack(alignment: .leading, spacing: 20) {
                 Text(language.text("화자 이름", "Speaker name")).font(.title2.bold())
                 TextField(language.text("이름", "Name"), text: $speakerName).textFieldStyle(.roundedBorder)
@@ -241,20 +222,77 @@ struct RecordingDetailView: View {
                 HStack {
                     Spacer()
                     Button(language.text("취소", "Cancel")) { renameSpeakerID = nil }
-                    Button(language.text("저장", "Save")) {
-                        guard let id = renameSpeakerID else { return }
-                        let trimmed = speakerName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let saved = model.patch(id: document.id) { doc in
-                            for index in doc.segments.indices where doc.segments[index].speakerID == id {
-                                doc.segments[index].speakerName = trimmed.isEmpty ? nil : trimmed
-                            }
-                        }
-                        if saved { renameSpeakerID = nil }
-                        else { sheetError = model.errorMessage ?? language.text("이름을 저장하지 못했습니다.", "Could not save this name.") }
-                    }.buttonStyle(.bordered)
+                    Button(language.text("저장", "Save"), action: saveSpeakerName).buttonStyle(.bordered)
                 }
             }.padding(28).frame(width: 360)
         }
+    }
+
+    private var documentActions: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            if model.tab == .transcript || model.tab == .context {
+                Button { showsTimeline.toggle() } label: {
+                    Label(language.text("타임라인", "Timeline"), systemImage: showsTimeline ? "clock.fill" : "clock")
+                }.buttonStyle(ReaderButtonStyle())
+                    .accessibilityValue(showsTimeline ? language.text("켜짐", "On") : language.text("꺼짐", "Off"))
+                    .help(language.text("전사 시간과 화자 타임라인 표시 전환", "Show or hide transcript times and the speaker timeline"))
+            }
+            if model.tab == .transcript, !recording, let paragraph = readerActionParagraph {
+                Menu {
+                    Button(language.text("선택한 문단 수정…", "Edit selected paragraph…"), systemImage: "pencil") { beginEditing(paragraph) }
+                    if paragraph.representative.speakerID != nil {
+                        Button(language.text("화자 이름 바꾸기…", "Rename speaker…"), systemImage: "person") { beginRenaming(paragraph) }
+                    }
+                } label: {
+                    Label(language.text("전사 편집", "Edit transcript"), systemImage: "pencil")
+                        .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 12).frame(height: 34)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(busy)
+            }
+                Button(action: generateSummary) {
+                    Label(language.text("요약 생성", "Create summary"), systemImage: "text.badge.plus").labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(ReaderButtonStyle(prominent: true))
+                .disabled(summaryActionUnavailable || document.displaySegments.isEmpty)
+                .help(language.text("설정한 모델로 요약과 제목 생성", "Create a summary and title with your selected model"))
+                Menu {
+                    if !recording {
+                        Button(language.text("로컬 모델로 다시 전사", "Transcribe again locally"), systemImage: "waveform") {
+                            if model.localModelInstalled { model.transcribeLocally() }
+                            else { showSettings(.models) }
+                        }
+                        .disabled(localActionUnavailable || document.audioFiles.isEmpty)
+                        Button(language.text("작은 목소리까지 다시 전사", "Include quiet speech"), systemImage: "ear") {
+                            if model.localModelInstalled { model.transcribeLocally(includeQuietSpeech: true) }
+                            else { showSettings(.models) }
+                        }
+                        .disabled(localActionUnavailable || document.audioFiles.isEmpty)
+                        .help(language.text("말소리 검출을 건너뜁니다. 잡음이 글자로 나타날 수 있습니다.", "Skips speech detection. Noise may appear as text."))
+                        if !document.attachments.isEmpty {
+                            Button(language.text("자료 용어를 참고해 다시 전사", "Transcribe with reference terms"), systemImage: "text.magnifyingglass") {
+                                if model.localModelInstalled { model.transcribeLocally(useReferences: true) }
+                                else { showSettings(.models) }
+                            }
+                            .disabled(localActionUnavailable || document.audioFiles.isEmpty)
+                        }
+                    }
+                    Button(language.text("전사 전체 복사", "Copy transcript"), systemImage: "doc.on.doc", action: copyReadableTranscript)
+                        .disabled((recording ? model.liveSegments : document.displaySegments).isEmpty)
+                    Button(language.text("전사 내보내기…", "Export transcript…"), systemImage: "square.and.arrow.up") { model.exportTranscript(document) }
+                    Button(language.text("전사 이력…", "Transcript history…"), systemImage: "clock.arrow.circlepath") { showingTranscriptHistory = true }
+                        .disabled(document.segments.isEmpty && document.contextualSegments.isEmpty && document.contextualHistory.isEmpty)
+                    Button(language.text("원본 폴더 열기", "Open original folder"), systemImage: "folder") { model.revealRecording(document) }
+                    Button(language.text("자료 첨부…", "Attach files…"), systemImage: "paperclip") { model.attachReferences() }.disabled(busy)
+                    Divider()
+                    Menu(language.text("API로 보내기…", "Send to an API…")) {
+                        Button(language.text("오디오 전사…", "Transcribe audio…")) { model.requestCloud(.transcribe) }.disabled(document.audioFiles.isEmpty)
+                        Button(language.text("전사 요약…", "Summarize transcript…")) { model.requestCloud(.summarize) }.disabled(document.displaySegments.isEmpty)
+                    }.disabled(recording || busy || model.pendingCloudSaves[document.id] != nil)
+                } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).frame(width: 34, height: 34) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel(language.text("녹음 작업", "Recording actions"))
+        }.documentColumn().padding(.top, 8).padding(.bottom, 4)
     }
 
     private var header: some View {
@@ -266,13 +304,13 @@ struct RecordingDetailView: View {
             .textFieldStyle(.plain).lineLimit(1...2).focused($textFocus, equals: .title)
             .font(SiftTypography.title).accessibilityLabel(language.text("녹음 제목", "Recording title"))
             HStack(spacing: 7) {
-                Text(document.createdAt.formatted(date: .abbreviated, time: .shortened))
+                Text(document.createdAt.formatted(.dateTime.year().month().day().hour().minute().locale(language.locale)))
                 if !recording {
                     Text("·").accessibilityHidden(true)
                     Text(durationLabel(document.duration)).monospacedDigit()
                 }
                 Text("·").accessibilityHidden(true)
-                Text(document.language == "auto" ? language.text("언어 자동 감지", "Auto-detect language") : (document.language == "en" ? "English" : (document.language.contains(",") ? "한국어 + English" : "한국어")))
+                Text(LocalLanguage(rawValue: document.language)?.displayName(in: language) ?? document.language)
             }.font(.callout).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 Menu {
@@ -327,30 +365,40 @@ struct RecordingDetailView: View {
     }
 
     private var recordingBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
                 Circle().fill(model.recordingNeedsSave ? Color.orange : (model.capture.isRecording ? .red : .secondary)).frame(width: 7, height: 7)
-                Text(model.recordingStatus).font(.callout.weight(.medium))
-                Text(durationLabel(model.capture.elapsed)).monospacedDigit().font(.callout)
+                Text(model.recordingStatus).font(.system(size: 14, weight: .semibold))
+                Text(durationLabel(model.capture.elapsed)).monospacedDigit().font(.system(size: 14))
                 Spacer()
-                LevelMeter(level: model.capture.level).frame(width: 90, height: 20).accessibilityLabel(language.text("입력 음량", "Input level"))
-                Button { openWindow(id: "live-captions") } label: { Image(systemName: "captions.bubble") }.buttonStyle(.plain).help(language.text("작은 실시간 자막 창", "Floating live captions")).accessibilityLabel(language.text("실시간 자막 창 열기", "Open live captions"))
+                LevelMeter(level: model.capture.level).frame(width: 72, height: 22).accessibilityLabel(language.text("입력 음량", "Input level"))
+                Button { openWindow(id: "live-captions") } label: { Image(systemName: "captions.bubble").fontWeight(.semibold) }.buttonStyle(ReaderButtonStyle()).help(language.text("작은 실시간 자막 창", "Floating live captions")).accessibilityLabel(language.text("실시간 자막 창 열기", "Open live captions"))
                 Button { Task { await model.stopRecording() } } label: {
                     Label(model.recordingActionTitle, systemImage: model.recordingNeedsSave ? "arrow.clockwise" : "stop.fill")
-                }.controlSize(.small).disabled(model.stoppingRecording)
+                }.buttonStyle(ReaderButtonStyle(destructive: true)).disabled(model.stoppingRecording)
             }
             Text(model.recordingNeedsSave ? language.text("녹음은 멈췄습니다. 저장 공간과 접근 권한을 확인한 뒤 다시 저장해 주세요.", "Recording stopped. Check storage space and permissions, then try saving again.") : (model.capture.errorMessage ?? model.localCaptionStatus))
                 .font(SiftTypography.secondary).foregroundStyle(model.capture.errorMessage == nil ? Color.secondary : .orange)
-        }.padding(16).background(Color.siftAccent.opacity(0.055))
+        }.padding(16)
+            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .documentColumn().padding(.top, 8).padding(.bottom, 12)
     }
 
     private var transcript: some View {
         let query = model.transcriptSearch
+        let labels = speakerLabels
+        let speakerParts = Set(document.displaySegments.compactMap { segment -> String? in
+            guard let id = segment.speakerID, id.hasPrefix("part-") else { return nil }
+            return id.split(separator: ":").first.map(String.init)
+        })
         let contains = LibrarySearchIndex.matcher(for: query)
         let matches: (TranscriptSegment) -> Bool = { segment in
-            query.isEmpty || contains(segment.text) || contains(segment.visibleSpeaker(in: language) ?? "")
+            query.isEmpty || contains(segment.text) || contains(labels.name(for: segment, language: language) ?? "")
         }
-        let current = (recording ? model.liveSegments : document.displaySegments).filter(matches)
+        let allParagraphs = TranscriptParagraph.group(recording ? model.liveSegments : document.displaySegments)
+        let current = allParagraphs.filter { paragraph in
+            query.isEmpty || contains(paragraph.text) || paragraph.segments.contains(where: matches)
+        }
         let preserved = document.unmatchedEdits.filter(matches)
         return Group {
             if current.isEmpty && preserved.isEmpty {
@@ -367,7 +415,11 @@ struct RecordingDetailView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 17) {
+                        LazyVStack(alignment: .leading, spacing: 26) {
+                            if speakerParts.count > 1 {
+                                Label(language.text("긴 녹음은 같은 화자에게 여러 번호가 붙을 수 있습니다.", "Speakers are numbered independently across audio parts."), systemImage: "info.circle")
+                                    .font(SiftTypography.secondary).foregroundStyle(.secondary)
+                            }
                             if !current.isEmpty && !preserved.isEmpty {
                                 Button {
                                     proxy.scrollTo("preserved-edits", anchor: .top)
@@ -375,8 +427,25 @@ struct RecordingDetailView: View {
                                     Label(language.text("보관한 수정본 \(preserved.count)개", "\(preserved.count) preserved edits"), systemImage: "text.badge.checkmark")
                                 }.buttonStyle(.borderless).font(.callout)
                             }
-                            ForEach(current) { segment in
-                                passage(segment).transition(.opacity)
+                            if recording {
+                                ForEach(Array(current.enumerated()), id: \.element.id) { index, paragraph in
+                                    let previous = index > 0 ? current[index - 1].representative : nil
+                                    let continuesSpeaker = previous.map {
+                                        $0.speakerID == paragraph.representative.speakerID && labels.name(for: $0, language: language) == labels.name(for: paragraph.representative, language: language)
+                                    } ?? false
+                                    paragraphPassage(paragraph, labels: labels, showsSpeaker: !continuesSpeaker).transition(.opacity)
+                                }
+                            } else if !current.isEmpty {
+                                TranscriptDocumentText(paragraphs: current,
+                                    speakerNames: Dictionary(uniqueKeysWithValues: current.compactMap { paragraph in
+                                        labels.name(for: paragraph.representative, language: language).map { (paragraph.id, $0) }
+                                    }), query: query, showsTimeline: showsTimeline, playingSegmentID: playingSegment?.id,
+                                    seek: document.audioFiles.isEmpty ? nil : { model.seek($0) },
+                                    play: document.audioFiles.isEmpty ? nil : { model.play(document: document, at: $0.start) },
+                                    edit: busy ? nil : beginEditing, rename: busy ? nil : beginRenaming,
+                                    inspect: { inspectedEdit = $0 },
+                                    focusParagraph: { if focusedReaderParagraphID != $0 { focusedReaderParagraphID = $0 } })
+                                    .id(document.id)
                             }
                             if !preserved.isEmpty {
                                 VStack(alignment: .leading, spacing: 6) {
@@ -385,13 +454,14 @@ struct RecordingDetailView: View {
                                     Text(language.text("새 전사의 구간과 연결되지 않은 이전 수정 내용입니다.", "Earlier edits that could not be matched to the new transcript."))
                                         .font(.callout).foregroundStyle(.secondary)
                                 }.id("preserved-edits")
-                                ForEach(preserved) { segment in passage(segment) }
+                                ForEach(preserved) { segment in passage(segment, labels: labels) }
                             }
                             if recording {
                                 Label(language.text("듣는 중…", "Listening…"), systemImage: "waveform")
                                     .font(SiftTypography.secondary).foregroundStyle(.secondary)
                             }
-                        }.documentColumn().padding(.vertical, 22)
+                        }.documentColumn().padding(.top, 24).padding(.bottom, recording ? 80 : playerClearance + 28)
+                        .background { ReaderScrollStyle().allowsHitTesting(false).accessibilityHidden(true) }
                         .animation(recording && !reduceMotion ? .easeOut(duration: 0.18) : nil, value: current.map(\.id))
                         .background {
                             if recording {
@@ -402,11 +472,15 @@ struct RecordingDetailView: View {
                             }
                         }
                     }
-                    .overlay(alignment: .bottomTrailing) {
+                    .overlay(alignment: .bottom) {
                         if recording && !followsLiveTail && !showingSearch && model.transcriptSearch.isEmpty {
                             Button(language.text("최신 자막으로", "Latest captions"), systemImage: "arrow.down") {
                                 followsLiveTail = true
-                            }.padding(10)
+                            }.buttonStyle(ReaderButtonStyle())
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                                .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
+                                .padding(.bottom, 20)
+                                .padding(.horizontal, 24)
                         }
                     }
                 }
@@ -414,23 +488,137 @@ struct RecordingDetailView: View {
         }
     }
 
-    private func passage(_ segment: TranscriptSegment) -> some View {
+    private func paragraphPassage(_ paragraph: TranscriptParagraph, labels: TranscriptSpeakerLabels, showsSpeaker: Bool) -> some View {
+        TranscriptParagraphView(paragraph: paragraph, query: model.transcriptSearch, speakerName: showsSpeaker ? labels.name(for: paragraph.representative, language: language) : nil, showsTimeline: showsTimeline,
+                                isPlaying: playingSegment.map { paragraph.memberIDs.contains($0.id) } ?? false,
+                                canPlay: !recording && !document.audioFiles.isEmpty, canEdit: !busy && !recording,
+                                seek: { model.seek($0) },
+                                play: { model.play(document: document, at: paragraph.start) },
+                                edit: { beginEditing(paragraph) }, rename: { beginRenaming(paragraph) })
+    }
+
+    private func beginEditing(_ paragraph: TranscriptParagraph) {
+        sheetError = nil
+        paragraphDrafts = Dictionary(uniqueKeysWithValues: paragraph.segments.map { ($0.id, $0.text) })
+        model.transcriptEditorID = document.id
+        editedParagraph = paragraph
+    }
+
+    private func saveSpeakerName() {
+        guard let segment = renamedSpeakerSegment else { return }
+        let trimmed = speakerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == speakerOriginalName { renameSpeakerID = nil; return }
+        var renamed = false
+        let saved = model.patch(id: document.id) { doc in
+            renamed = doc.renameSpeaker(in: segment, to: trimmed.isEmpty ? nil : trimmed)
+        }
+        if saved && renamed { renameSpeakerID = nil }
+        else if saved {
+            sheetError = language.text("현재 전사에서 이 화자를 찾을 수 없습니다. 창을 닫고 다시 선택해 주세요.", "This speaker is no longer in the current transcript. Close this sheet and select it again.")
+        } else {
+            sheetError = model.errorMessage ?? language.text("이름을 저장하지 못했습니다.", "Could not save this name.")
+        }
+    }
+
+    private func beginRenaming(_ paragraph: TranscriptParagraph) {
+        guard paragraph.representative.speakerID != nil else { return }
+        sheetError = nil
+        model.transcriptEditorID = document.id
+        renameSpeakerID = paragraph.representative.speakerID
+        renamedSpeakerSegment = paragraph.representative
+        speakerName = speakerLabels.name(for: paragraph.representative, language: language) ?? ""
+        speakerOriginalName = speakerName
+    }
+
+    private var readerActionParagraph: TranscriptParagraph? {
+        let contains = LibrarySearchIndex.matcher(for: model.transcriptSearch)
+        let labels = speakerLabels
+        let matches = TranscriptParagraph.group(document.displaySegments).filter {
+            model.transcriptSearch.isEmpty || contains($0.text) || contains(labels.name(for: $0.representative, language: language) ?? "")
+        }
+        return matches.first(where: { $0.id == focusedReaderParagraphID }) ?? matches.first
+    }
+
+    private func copyReadableTranscript() {
+        let paragraphs = TranscriptParagraph.group(recording ? model.liveSegments : document.displaySegments)
+        let labels = speakerLabels
+        var prior: String?
+        let text = paragraphs.map { paragraph in
+            let name = labels.name(for: paragraph.representative, language: language)
+            defer { prior = name }
+            return (name != prior ? name.map { $0 + "\n" } ?? "" : "") + paragraph.text
+        }.joined(separator: "\n\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func paragraphEditor(_ paragraph: TranscriptParagraph) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(language.text("전사 수정", "Edit transcript")).font(.title2.weight(.semibold))
+            Text(language.text("수정할 구간을 고르세요. 원래 전사와 시간은 이력에 보존됩니다.", "Edit the passages you need. Original text and timing remain in history."))
+                .font(SiftTypography.secondary).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(paragraph.segments) { segment in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(durationLabel(segment.start)).font(SiftTypography.secondary.monospacedDigit()).foregroundStyle(.secondary)
+                                Spacer()
+                                if segment.parentSegmentID != nil {
+                                    Text(language.text("수정본", "Edited")).font(SiftTypography.secondary).foregroundStyle(.secondary)
+                                }
+                            }
+                            TextField(language.text("전사 내용", "Transcript text"), text: Binding(get: { paragraphDrafts[segment.id] ?? segment.text }, set: { paragraphDrafts[segment.id] = $0 }), axis: .vertical)
+                                .textFieldStyle(.plain).font(SiftTypography.body).lineSpacing(5)
+                                .padding(12).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+                            if let parentID = segment.parentSegmentID, let original = document.segments.first(where: { $0.id == parentID }) {
+                                DisclosureGroup(language.text("원래 발화 보기", "View original passage")) {
+                                    Text(original.text).font(SiftTypography.secondary).foregroundStyle(.secondary)
+                                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
+                                }.font(SiftTypography.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            if let sheetError { Label(sheetError, systemImage: "exclamationmark.triangle").font(.callout) }
+            HStack {
+                Button(language.text("취소", "Cancel")) { editedParagraph = nil }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(language.text("수정 저장", "Save changes")) {
+                    var editError: Error?
+                    let saved = model.patch(id: document.id) { doc in
+                        var updated = doc
+                        do {
+                            for segment in paragraph.segments {
+                                let text = paragraphDrafts[segment.id] ?? segment.text
+                                if text != segment.text { try updated.editSegment(id: segment.id, text: text) }
+                            }
+                            doc = updated
+                        } catch { editError = error }
+                    }
+                    if let editError { sheetError = editError.localizedDescription }
+                    else if saved { editedParagraph = nil }
+                    else { sheetError = model.errorMessage ?? language.text("수정본을 저장하지 못했습니다.", "Could not save your changes.") }
+                }.buttonStyle(ReaderButtonStyle(prominent: true))
+            }
+        }.padding(26).frame(width: 560, height: 490)
+    }
+
+    private func passage(_ segment: TranscriptSegment, labels: TranscriptSpeakerLabels) -> some View {
         let inspect: (() -> Void)? = segment.parentSegmentID != nil
             && document.segments.contains(where: { $0.id == segment.parentSegmentID })
             ? { inspectedEdit = segment } : nil
-        return TranscriptPassage(segment: segment, query: model.transcriptSearch, isRecording: recording && model.capture.isRecording,
+        return TranscriptPassage(segment: segment, query: model.transcriptSearch, speakerName: labels.name(for: segment, language: language), showsTimeline: showsTimeline, isRecording: recording && model.capture.isRecording,
                           isPlaying: playingSegment?.id == segment.id,
                           canPlay: !recording && !document.audioFiles.isEmpty, canEdit: !busy && !recording, play: {
             model.play(document: document, at: segment.start)
         }, edit: {
             sheetError = nil
+            model.transcriptEditorID = document.id
             editedSegmentID = segment.id
             editedText = segment.text
-        }, rename: {
-            sheetError = nil
-            renameSpeakerID = segment.speakerID
-            speakerName = segment.visibleSpeaker(in: language) ?? ""
-        }, inspect: inspect)
+        }, rename: nil, inspect: inspect)
     }
 
     private var summary: some View {
@@ -443,12 +631,13 @@ struct RecordingDetailView: View {
                         summaryDownload(progress)
                     } else if document.displaySegments.isEmpty {
                         Text(language.text("전사가 있으면 요약과 제목을 만들 수 있습니다.", "A transcript is needed to create a summary and title.")).font(.callout).foregroundStyle(.secondary)
-                    } else if !model.summaryModelInstalled {
+                    } else if model.preferences.summaryExecution == .onDevice && !model.summaryModelInstalled {
                         Text(language.text("설정에서 요약 모델을 다운로드하세요.", "Download a summary model in Settings.")).font(.callout).foregroundStyle(.secondary)
-                        Button(language.text("요약 모델 설정…", "Summary model settings…")) { showSettings(.summary) }
+                        Button(language.text("요약 모델 설정…", "Summary model settings…")) { showSettings(.summary) }.buttonStyle(ReaderButtonStyle())
                     } else {
                         Button(language.text("요약과 제목 생성", "Create summary and title"), action: generateSummary)
-                            .disabled(localActionUnavailable)
+                            .buttonStyle(ReaderButtonStyle(prominent: true))
+                            .disabled(summaryActionUnavailable)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -480,7 +669,7 @@ struct RecordingDetailView: View {
                         Text(document.summary).font(SiftTypography.body).lineSpacing(5)
                             .textSelection(.enabled)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading).documentColumn().padding(.vertical, 18)
+                    .frame(maxWidth: .infinity, alignment: .leading).documentColumn().padding(.top, 18).padding(.bottom, playerClearance + 18).background { ReaderScrollStyle().allowsHitTesting(false) }
                 }
             }
         }
@@ -502,44 +691,54 @@ struct RecordingDetailView: View {
             .font(SiftTypography.body).scrollContentBackground(.hidden).lineSpacing(5)
             .focused($textFocus, equals: .notes).accessibilityLabel(language.text("녹음 메모", "Recording notes"))
             Text(language.text("메모는 자동 저장되며 전사 작업과 별도로 보관됩니다.", "Notes save automatically and are kept separately from the transcript.")).font(.system(size: 13)).foregroundStyle(.secondary)
-        }.documentColumn().padding(.vertical, 22)
+        }.documentColumn().padding(.top, 22).padding(.bottom, playerClearance + 22)
     }
 
     private var contextualTranscript: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label(language.text("별도의 용어 참고 전사", "Transcript with reference terms"), systemImage: "text.magnifyingglass").font(.headline)
-            Text(language.text("자료의 용어를 참고해 같은 녹음을 다시 읽은 결과입니다. 원래 전사와 비교할 수 있습니다.", "The same recording transcribed using reference terms. Compare it with the original transcript."))
-                .font(SiftTypography.secondary).foregroundStyle(.secondary).lineSpacing(4)
-            if document.contextualSegments.isEmpty {
-                emptyState(icon: "text.magnifyingglass", title: language.text("용어 검토 전사가 없습니다", "No reference transcript yet"), message: language.text("자료를 첨부한 뒤 녹음 작업에서 ‘자료 용어를 참고해 다시 전사’를 선택하세요.", "Attach files, then choose Transcribe with reference terms in Recording actions."))
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(document.contextualSegments) { segment in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(language.text("\(durationLabel(segment.start)) – \(durationLabel(segment.end)) · 용어 참고 구간", "\(durationLabel(segment.start)) – \(durationLabel(segment.end)) · Reference pass")).font(SiftTypography.secondary.monospacedDigit()).foregroundStyle(.secondary)
-                                Text(segment.text).font(SiftTypography.body).lineSpacing(6).textSelection(.enabled)
-                            }
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Label(language.text("별도의 용어 참고 전사", "Transcript with reference terms"), systemImage: "text.magnifyingglass").font(.headline)
+                Text(language.text("자료의 용어를 참고해 같은 녹음을 다시 읽은 결과입니다. 원래 전사와 비교할 수 있습니다.", "The same recording transcribed using reference terms. Compare it with the original transcript."))
+                    .font(SiftTypography.secondary).foregroundStyle(.secondary).lineSpacing(4)
+                if document.contextualSegments.isEmpty {
+                    emptyState(icon: "text.magnifyingglass", title: language.text("용어 검토 전사가 없습니다", "No reference transcript yet"), message: language.text("자료를 첨부한 뒤 녹음 작업에서 ‘자료 용어를 참고해 다시 전사’를 선택하세요.", "Attach files, then choose Transcribe with reference terms in Recording actions."))
+                } else {
+                    let paragraphs = TranscriptParagraph.group(document.contextualSegments)
+                    let labels = TranscriptSpeakerLabels(segments: document.contextualSegments)
+                    TranscriptDocumentText(paragraphs: paragraphs,
+                        speakerNames: Dictionary(uniqueKeysWithValues: paragraphs.compactMap { paragraph in
+                            labels.name(for: paragraph.representative, language: language).map { (paragraph.id, $0) }
+                        }), query: "", showsTimeline: showsTimeline,
+                        seek: recording || document.audioFiles.isEmpty ? nil : { model.seek($0) })
+                        .id(document.id)
                 }
-            }
-        }.documentColumn().padding(.vertical, 22)
+            }.documentColumn().padding(.top, 22).padding(.bottom, playerClearance + 22)
+                .background { ReaderScrollStyle().allowsHitTesting(false).accessibilityHidden(true) }
+        }
     }
 
     private var references: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text(language.text("관련 자료", "Related files")).font(.headline)
+                Text(language.text("강의·회의 자료", "Reference materials")).font(.headline)
                 Spacer()
-                Button { model.attachReferences() } label: { Label(language.text("자료 첨부", "Attach files"), systemImage: "paperclip") }.controlSize(.small)
+                Button { model.attachReferences() } label: { Label(language.text("자료 첨부", "Attach files"), systemImage: "plus") }.buttonStyle(ReaderButtonStyle()).disabled(busy)
             }
             Text(language.text("이 Mac에서 자료의 용어를 참고해 전사합니다. API로 보낼 때는 자료 포함 여부를 따로 선택합니다.", "Reference terms help local transcription. Including them in an API request is a separate choice."))
                 .font(SiftTypography.secondary).foregroundStyle(.secondary).lineSpacing(4)
             if document.attachments.isEmpty {
-                emptyState(icon: "doc.on.doc", title: language.text("첨부한 자료가 없습니다", "No attachments yet"), message: "PDF · PowerPoint(.pptx) · 텍스트 · Markdown\n파일당 최대 30 MB")
+                VStack(spacing: 14) {
+                    Image(systemName: "doc.text").font(.system(size: 26, weight: .medium)).foregroundStyle(.secondary)
+                        .frame(width: 64, height: 64).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18))
+                    Text(language.text("자료와 함께 더 정확하게", "Bring your references")).font(.system(size: 17, weight: .semibold))
+                    Text(language.text("강의 슬라이드나 회의 자료를 첨부하고\n전문 용어를 참고해 전사할 수 있습니다.", "Attach lecture slides or meeting notes\nto use their terminology during transcription."))
+                        .font(SiftTypography.secondary).foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(4)
+                    Button(language.text("파일 선택", "Choose files")) { model.attachReferences() }.buttonStyle(ReaderButtonStyle()).disabled(busy)
+                    Text(language.text("PDF · PPTX · TXT · Markdown / 파일당 30 MB", "PDF · PPTX · TXT · Markdown / 30 MB per file"))
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)
             } else {
-                ScrollView {
                     LazyVStack(spacing: 12) {
                         ForEach(document.attachments) { attachment in
                             DisclosureGroup {
@@ -556,9 +755,10 @@ struct RecordingDetailView: View {
                             }.padding(16).background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
                         }
                     }
-                }
             }
-        }.documentColumn().padding(.vertical, 22)
+        }.documentColumn().padding(.top, 22).padding(.bottom, playerClearance + 22)
+            .background { ReaderScrollStyle().allowsHitTesting(false).accessibilityHidden(true) }
+        }
     }
 
     private func playback(_ player: PlaybackController, segments: [TranscriptSegment]) -> some View {
@@ -579,7 +779,7 @@ struct RecordingDetailView: View {
                 Image(systemName: "goforward.10").frame(width: 24, height: 30)
             }.buttonStyle(.plain).accessibilityLabel(language.text("10초 앞으로", "Forward 10 seconds")).help(language.text("10초 앞으로", "Forward 10 seconds"))
             VStack(spacing: 4) {
-                if !segments.isEmpty {
+                if showsTimeline && !segments.isEmpty {
                     TimelineStrip(segments: segments, duration: limit, progress: player.time) {
                         model.play(document: document, at: $0)
                     }.frame(height: 14)
@@ -639,8 +839,13 @@ struct RecordingDetailView: View {
 
     private func generateSummary() {
         flushText()
-        if model.summaryModelInstalled { model.summarizeLocally() }
-        else { showSettings(.summary) }
+        if model.preferences.summaryExecution == .onDevice && !model.summaryModelInstalled { showSettings(.summary) }
+        else { model.generateConfiguredSummary(id: document.id) }
+    }
+
+    private func updateEditorState() {
+        if editedParagraph != nil || editedSegmentID != nil || renameSpeakerID != nil { model.transcriptEditorID = document.id }
+        else if model.transcriptEditorID == document.id { model.transcriptEditorID = nil }
     }
 
     private func flushText() {

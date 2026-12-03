@@ -107,13 +107,17 @@ struct SettingsSearchIndex: View {
     var body: some View {
         let statusUnavailable = model.searchIndexStatistics == nil && model.searchIndexMessage != nil
         SettingsSection(title: language.text("라이브러리 검색", "Library search"),
-                        detail: language.text("⌘K로 녹음을 찾습니다. 인덱스를 만들면 이 Mac에 검색용 사본을 저장하고 문서 변경을 반영합니다.",
-                                              "Press ⌘K to find recordings. Build an index to keep a searchable copy on this Mac as documents change.")) {
+                        detail: language.text("⌘K로 녹음을 찾습니다. Sift가 이 Mac에 검색 색인을 자동으로 만들고 녹음과 문서의 변경 사항을 반영합니다.",
+                                              "Press ⌘K to find recordings. Sift automatically creates a search index on this Mac and updates it as your library changes.")) {
             if let progress = model.searchIndexProgress {
-                let value = ModelDownloadProgress(progress)
-                SettingsValue(title: language.text("인덱스 갱신 중", "Updating index"), value: value.percentage)
-                ProgressView(value: value.fraction)
-                    .accessibilityLabel(language.text("인덱스 갱신", "Updating index")).accessibilityValue(value.percentage)
+                if progress > 0 {
+                    let value = ModelDownloadProgress(progress)
+                    SettingsValue(title: language.text("인덱스 갱신 중", "Updating index"), value: value.percentage)
+                    ProgressView(value: value.fraction)
+                        .accessibilityLabel(language.text("인덱스 갱신", "Updating index")).accessibilityValue(value.percentage)
+                } else {
+                    ProgressView(language.text("인덱스 갱신 중", "Updating index")).controlSize(.small)
+                }
             } else if let stats = model.searchIndexStatistics {
                 SettingsValue(title: language.text("상태", "Status"),
                               value: stats.isReady ? language.text("사용 가능", "Ready") : language.text("생성 전", "Not built"))
@@ -150,8 +154,8 @@ struct SettingsSearchIndex: View {
             Button(language.text("취소", "Cancel"), role: .cancel) {}
             Button(language.text("인덱스 삭제", "Remove index"), role: .destructive) { model.clearSearchIndex() }
         } message: {
-            Text(language.text("검색용 사본을 삭제합니다. 원본 오디오와 전사, 요약, 메모는 라이브러리에 남습니다.",
-                               "This removes the search copy. Your original audio, transcripts, summaries and notes stay in the library."))
+            Text(language.text("검색용 사본을 삭제합니다. 녹음은 계속 검색할 수 있으며 다음 실행 때 색인을 자동으로 다시 만듭니다.",
+                               "Sift removes the search copy. You can still search recordings. Sift recreates the index at the next launch."))
         }
     }
 }

@@ -36,7 +36,7 @@ extension MCPRequestHandler {
         return response()
     }
 
-    func readResource(_ params: Object, allowAudio: Bool = true) throws -> Object {
+    func readResource(_ params: Object, allowAudio: Bool = true, language: InterfaceLanguage) throws -> Object {
         let prefix = "sift://recordings/"
         guard let uri = params["uri"] as? String, uri.hasPrefix(prefix), uri.utf8.count <= 256 else {
             throw Failure.params("Expected a sift://recordings resource URI.")
@@ -61,7 +61,7 @@ extension MCPRequestHandler {
                     guard doc.summary.utf8.count <= Self.resourceTextBytes else { throw LibraryError.fileTooLarge }
                     text = doc.summary
                 } else {
-                    guard let transcript = doc.exportTranscript(maximumBytes: Self.resourceTextBytes) else { throw LibraryError.fileTooLarge }
+                    guard let transcript = doc.exportTranscript(maximumBytes: Self.resourceTextBytes, language: language) else { throw LibraryError.fileTooLarge }
                     text = transcript
                 }
                 content = ["uri": uri, "mimeType": "text/plain", "text": text]

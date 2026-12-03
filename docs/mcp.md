@@ -47,6 +47,14 @@ After updating the app, restart or reconnect an existing client so it launches t
 
 Follow `nextCursor` until it disappears. A long single segment may span pages with the same ID and a `textByteOffset`. Do not treat those pages as distinct utterances.
 
+### Transcript speakers and history
+
+The default `get_transcript` view, `display`, returns the selected transcript by segment. A segment with a speaker label also includes `displaySpeaker`, localized using the library’s saved interface language. Automatic labels follow first appearance across the entire selected transcript, so numbering is stable across pages. Explicitly renamed speakers use their saved names. New renames are revision-scoped overlays; stored provider segments and other revisions retain their original names. Display numbers can change when the selected revision changes. Independently processed audio parts can assign different numbers to the same person.
+
+Use `displaySpeaker` for a reader-facing label and `speakerID` for the recording’s underlying speaker token. `speakerName` gives the segment name in the requested view. Use `view=all` to inspect the stored records. `speakerNameIsUserEdited`, when present and true, identifies an explicit rename. Older unmarked names that exactly match a generated label are indistinguishable from that label. Existing clients can keep reading the original fields.
+
+A displayed correction carries the edit’s `id`, `parentSegmentID`, text and `origin`. Its matched source supplies the active timing, revision and speaker context. For stored records, choose `view=all`, `live`, `final` or `edited`. These views omit `displaySpeaker`. The plain-text transcript resource uses localized display labels.
+
 ## Resources and boundaries
 
 - `sift://recordings/<UUID>/summary`

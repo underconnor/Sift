@@ -128,18 +128,39 @@ struct SettingsSummary: View {
     @Environment(\.interfaceLanguage) private var language
 
     var body: some View {
+        SettingsSection(title: language.text("요약 실행 위치", "Summary processing"),
+                        detail: language.text("실시간 전사는 선택한 Whisper 모델로 이 Mac에서 계속 실행됩니다.", "Live transcription continues on this Mac with your selected Whisper model.")) {
+            SettingsChoice(title: language.text("이 Mac에서 요약", "Summarize on this Mac"),
+                           detail: model.summaryModel.displayName, symbol: "laptopcomputer", selected: model.preferences.summaryExecution == .onDevice) {
+                model.preferences.summaryExecution = .onDevice
+            }
+            SettingsChoice(title: language.text("API로 요약", "Summarize with an API"),
+                           detail: CloudCatalog.preset(id: model.preferences.cloud.summaryPresetID)?.displayName,
+                           symbol: "network", selected: model.preferences.summaryExecution == .api) {
+                model.preferences.summaryExecution = .api
+            }
+        }
+        Divider()
+        if model.preferences.summaryExecution == .api { SettingsProviderModels(kind: .summary) }
+        else { localModels }
+        Divider()
         SettingsSection(title: language.text("요약과 제목", "Summary and title")) {
             SettingsSwitch(title: language.text("자동 요약 사용", "Enable automatic summaries"), isOn: $model.preferences.autoSummary)
             SettingsSwitch(title: language.text("녹음 저장 직후 요약", "Summarize when a recording is saved"), isOn: $model.preferences.summaryAfterStop)
                 .disabled(!model.preferences.autoSummary)
             SettingsSwitch(title: language.text("요약할 때 제목도 적용", "Use the generated title"),
                            detail: language.text("직접 편집한 제목은 유지합니다.", "Titles you edited are preserved."), isOn: $model.preferences.autoTitle)
-            if !model.preferences.shouldSummarizeAfterStop {
+            if model.preferences.shouldSummarizeAfterStop && model.preferences.summaryExecution == .api {
+                Text(language.text("녹음이 끝나면 전사 전송 승인을 요청합니다.", "After recording, Sift asks for approval to send the transcript."))
+                    .font(SiftTypography.secondary).foregroundStyle(.secondary)
+            } else if !model.preferences.shouldSummarizeAfterStop {
                 Text(language.text("녹음 문서에서 ‘요약 생성’을 눌러 직접 실행할 수 있습니다.", "Choose Create summary in a recording to run it manually."))
                     .font(SiftTypography.secondary).foregroundStyle(.secondary)
             }
         }
-        Divider()
+    }
+
+    private var localModels: some View {
         SettingsSection(title: language.text("로컬 요약 모델", "Local summary model")) {
             VStack(spacing: 2) {
                 SettingsChoice(title: language.text("이 Mac에 맞게 추천", "Recommend for this Mac"),

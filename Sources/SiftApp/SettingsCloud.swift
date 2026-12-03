@@ -31,8 +31,8 @@ private struct ProviderKeys: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsSection(title: language.text("제공업체", "Provider"),
-                            detail: language.text("녹음 문서에서 전송을 승인할 때만 API를 사용합니다. 사용할 업체의 키를 추가하세요.",
-                                                  "Add a key for a provider you want to use. Each transfer requires your approval in the recording.")) {
+                            detail: language.text("키를 저장하면 사용할 수 있는 모델을 조회합니다. 녹음 내용을 보낼 때마다 별도로 승인합니다.",
+                                                  "Saving a key fetches model availability. Sending recording content requires separate approval each time.")) {
                 VStack(spacing: 2) {
                     ForEach(CloudProvider.allCases) { item in
                         SettingsChoice(title: item.displayName, detail: capabilities(item), selected: provider == item) {
@@ -55,7 +55,9 @@ private struct ProviderKeys: View {
     }
 }
 
-private struct ProviderKeyEditor: View {
+struct ProviderKeyEditor: View {
+    @EnvironmentObject private var listing: ProviderModelListing
+    @EnvironmentObject private var model: WorkspaceModel
     @Environment(\.interfaceLanguage) private var language
     let provider: CloudProvider
     @State private var key = ""
@@ -70,7 +72,7 @@ private struct ProviderKeyEditor: View {
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel(language.text("\(provider.displayName) API 키", "\(provider.displayName) API key"))
                     .onSubmit { if !cleanKey.isEmpty { save() } }
-                Button(language.text("키 저장", "Save key"), action: save).disabled(cleanKey.isEmpty)
+                Button(language.text("저장하고 모델 조회", "Save and fetch models"), action: save).disabled(cleanKey.isEmpty)
             }
             HStack(spacing: 10) {
                 if let stored {
@@ -85,6 +87,17 @@ private struct ProviderKeyEditor: View {
                 }
             }
             if let error { Text(error).font(SiftTypography.secondary).textSelection(.enabled) }
+            if case .loading = listing.status[provider] {
+                ProgressView(language.text("모델 목록 조회 중…", "Fetching models…")).controlSize(.small)
+            } else if case .loaded(let models) = listing.status[provider] {
+                Text(provider == .deepgram
+                    ? language.text("공개 목록에서 지원 모델 \(models.count)개를 확인했습니다.", "Found \(models.count) supported models in the public list.")
+                    : language.text("이 키로 지원 모델 \(models.count)개를 확인했습니다.", "Found \(models.count) supported models for this key."))
+                    .font(SiftTypography.secondary).foregroundStyle(.secondary)
+            } else if case .failed = listing.status[provider] {
+                Text(language.text("모델 목록 조회에 실패했습니다. 네트워크와 API 키 권한을 확인하세요.", "Could not fetch the model list. Check your connection and key permissions."))
+                    .font(SiftTypography.secondary).foregroundStyle(.secondary)
+            }
         }
         .onAppear { checkKey() }
         .onDisappear { key = "" }
@@ -102,12 +115,16 @@ private struct ProviderKeyEditor: View {
     }
 
     private func save() {
-        do { try SecureKeyStore.save(cleanKey, provider: provider); key = ""; stored = true; error = nil }
+        do {
+            try SecureKeyStore.save(cleanKey, provider: provider)
+            key = ""; stored = true; error = nil
+            listing.refresh(provider, model: model)
+        }
         catch { self.error = error.localizedDescription }
     }
 
     private func delete() {
-        do { try SecureKeyStore.delete(provider: provider); key = ""; stored = false; error = nil }
+        do { try SecureKeyStore.delete(provider: provider); listing.clear(provider); key = ""; stored = false; error = nil }
         catch { self.error = error.localizedDescription }
     }
 }
@@ -123,30 +140,8 @@ private struct CloudModelDefaults: View {
                 SettingsTab(title: language.text("오디오 전사", "Audio transcription"), selected: kind == .transcription) { kind = .transcription }
                 SettingsTab(title: language.text("텍스트 요약", "Text summaries"), selected: kind == .summary) { kind = .summary }
             }
-            ForEach(CloudProvider.allCases) { provider in
-                let presets = CloudCatalog.presets(for: kind).filter { $0.provider == provider }
-                if let first = presets.first {
-                    SettingsSection(title: provider.displayName) {
-                        VStack(spacing: 2) {
-                            ForEach(presets) { preset in
-                                SettingsChoice(title: preset.displayName,
-                                               detail: preset.settingsDetail(in: language),
-                                               selected: preset.id == selectedID) {
-                                    if kind == .transcription { model.preferences.cloud.transcriptionPresetID = preset.id }
-                                    else { model.preferences.cloud.summaryPresetID = preset.id }
-                                }
-                            }
-                        }
-                        Link(language.text("공식 요금표", "Provider pricing"), destination: first.pricingURL)
-                            .font(SiftTypography.secondary)
-                    }
-                }
-            }
+            SettingsProviderModels(kind: kind)
         }
-    }
-
-    private var selectedID: String {
-        kind == .transcription ? model.preferences.cloud.transcriptionPresetID : model.preferences.cloud.summaryPresetID
     }
 }
 

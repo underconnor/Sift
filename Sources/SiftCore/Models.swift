@@ -32,6 +32,8 @@ public struct TranscriptSegment: Codable, Sendable, Identifiable, Hashable {
     public var end: Double
     public var speakerID: String?
     public var speakerName: String?
+    /// Set when a person explicitly saves a name, including one that matches an automatic label.
+    public var speakerNameIsUserEdited: Bool?
     public var text: String
     public var isFinal: Bool
     public var origin: TranscriptOrigin
@@ -41,13 +43,14 @@ public struct TranscriptSegment: Codable, Sendable, Identifiable, Hashable {
     public var parentSegmentID: UUID?
 
     public init(id: UUID = UUID(), start: Double, end: Double, speakerID: String? = nil,
-                speakerName: String? = nil, text: String, isFinal: Bool = true,
+                speakerName: String? = nil, speakerNameIsUserEdited: Bool? = nil, text: String, isFinal: Bool = true,
                 origin: TranscriptOrigin = .final, revisionID: UUID? = nil, parentSegmentID: UUID? = nil) {
         self.id = id
         self.start = start
         self.end = end
         self.speakerID = speakerID
         self.speakerName = speakerName
+        self.speakerNameIsUserEdited = speakerNameIsUserEdited
         self.text = text
         self.isFinal = isFinal
         self.origin = origin
@@ -139,7 +142,7 @@ public struct LocalFinalizationIssue: Codable, Sendable, Hashable {
 public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, title, createdAt, updatedAt, duration, status, categoryID, tags, isFavorite, language, modelID
-        case audioFiles, segments, summary, notes, attachments, lastError, activeFinalRevisionID, prefersLiveCaptions
+        case audioFiles, segments, summary, notes, attachments, lastError, activeFinalRevisionID, prefersLiveCaptions, speakerRenames
         case contextualSegments, contextualHistory, transcriptionWarnings, summaryRevisions, titleEditedByUser, unversionedSummaries
         case pendingOffset = "pendingLocalFinalizationFrom"
         case localFinalizationIssue
@@ -194,6 +197,13 @@ public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
     public var activeFinalRevisionID: UUID?
     // Legacy final segments can have a nil revision ID, the same value used before a first final pass.
     private var prefersLiveCaptions = false
+    private struct SpeakerRename: Codable, Sendable, Hashable {
+        let origin: TranscriptOrigin
+        let revisionID: UUID?
+        let speakerID: String
+        let name: String?
+    }
+    private var speakerRenames: [SpeakerRename]?
     public var contextualSegments: [TranscriptSegment]
     public private(set) var contextualHistory: [[TranscriptSegment]] = []
     public var transcriptionWarnings: [String]
@@ -257,6 +267,7 @@ public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
         lastError = try data.decodeIfPresent(String.self, forKey: .lastError)
         activeFinalRevisionID = try data.decodeIfPresent(UUID.self, forKey: .activeFinalRevisionID)
         prefersLiveCaptions = try data.decodeIfPresent(Bool.self, forKey: .prefersLiveCaptions) ?? false
+        speakerRenames = try data.decodeIfPresent([SpeakerRename].self, forKey: .speakerRenames)
         contextualSegments = try data.decodeIfPresent([TranscriptSegment].self, forKey: .contextualSegments) ?? []
         contextualHistory = try data.decodeIfPresent([[TranscriptSegment]].self, forKey: .contextualHistory) ?? []
         transcriptionWarnings = try data.decodeIfPresent([String].self, forKey: .transcriptionWarnings) ?? []
@@ -368,7 +379,24 @@ public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
         segments.append(corrected)
     }
 
-    public var displaySegments: [TranscriptSegment] { transcriptPresentation.display }
+    public var displaySegments: [TranscriptSegment] {
+        let presentation = transcriptPresentation
+        let names = activeSpeakerRenames(origin: presentation.origin)
+        guard !names.isEmpty else { return presentation.display }
+        return presentation.display.map { segment in
+            guard let id = segment.speakerID, let rename = names[id] else { return segment }
+            var row = segment
+            if let name = rename.name {
+                row.speakerName = name
+                row.speakerNameIsUserEdited = true
+            } else {
+                // Keep the original generated label so resetting restores its historical fingerprint.
+                if !TranscriptSpeakerLabels.isGenerated(row.speakerName ?? "", for: id) { row.speakerName = nil }
+                row.speakerNameIsUserEdited = nil
+            }
+            return row
+        }
+    }
 
     /// Corrections kept separately when new timing or multiple candidates prevent a certain match.
     public var unmatchedEdits: [TranscriptSegment] { transcriptPresentation.unmatched }
@@ -379,14 +407,15 @@ public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
         init(_ segment: TranscriptSegment) { start = segment.start; end = segment.end }
     }
 
-    private var transcriptPresentation: (display: [TranscriptSegment], unmatched: [TranscriptSegment]) {
+    private var transcriptPresentation: (display: [TranscriptSegment], unmatched: [TranscriptSegment], origin: TranscriptOrigin) {
         let finals = activeFinalSegments
+        let origin: TranscriptOrigin = finals.isEmpty ? .live : .final
         let base = finals.isEmpty ? segments.filter { $0.origin == .live } : finals
         var edits: [UUID: TranscriptSegment] = [:]
         for edit in segments where edit.origin == .edited {
             edits[edit.parentSegmentID ?? edit.id] = edit
         }
-        guard !edits.isEmpty else { return (base.sorted { $0.start < $1.start }, []) }
+        guard !edits.isEmpty else { return (base.sorted { $0.start < $1.start }, [], origin) }
 
         let activeIDs = Set(base.map(\.id))
         let orphaned = segments.filter {
@@ -396,28 +425,79 @@ public struct RecordingDocument: Codable, Sendable, Identifiable, Hashable {
         let candidates = Dictionary(grouping: orphaned, by: TimeRange.init)
         let slots = Dictionary(grouping: base, by: TimeRange.init)
         var matched = Set<UUID>()
+        func present(_ edit: TranscriptSegment, over segment: TranscriptSegment) -> TranscriptSegment {
+            var row = edit
+            row.start = segment.start
+            row.end = segment.end
+            row.revisionID = segment.revisionID
+            row.speakerID = segment.speakerID
+            row.speakerName = segment.speakerName
+            row.speakerNameIsUserEdited = segment.speakerNameIsUserEdited
+            // Reuse an edit-only name when it still identifies the original speaker.
+            if row.speakerName == nil, (edit.parentSegmentID ?? edit.id) == segment.id,
+               edit.speakerID == segment.speakerID {
+                row.speakerName = edit.speakerName
+                row.speakerNameIsUserEdited = edit.speakerNameIsUserEdited
+            }
+            return row
+        }
         let visible = base.map { segment -> TranscriptSegment in
-            if let direct = edits[segment.id] { return direct }
+            if let direct = edits[segment.id] { return present(direct, over: segment) }
             let range = TimeRange(segment)
             if slots[range]?.count == 1, let atTime = candidates[range], atTime.count == 1,
                let edit = atTime.first, edit.speakerID == nil || segment.speakerID == nil || edit.speakerID == segment.speakerID {
                 matched.insert(edit.id)
-                return edit
+                return present(edit, over: segment)
             }
             return segment
         }
-        return (visible.sorted { $0.start < $1.start }, orphaned.filter { !matched.contains($0.id) })
+        return (visible.sorted { $0.start < $1.start }, orphaned.filter { !matched.contains($0.id) }, origin)
     }
 
-    public func exportTranscript() -> String {
-        exportTranscript(maximumBytes: Int.max) ?? ""
+    public func exportTranscript(language: InterfaceLanguage = .ko) -> String {
+        exportTranscript(maximumBytes: Int.max, language: language) ?? ""
     }
 
-    func exportTranscript(maximumBytes: Int) -> String? {
+    private func activeSpeakerRenames(origin: TranscriptOrigin) -> [String: SpeakerRename] {
+        let revision = origin == .final ? activeFinalRevisionID : nil
+        var names: [String: SpeakerRename] = [:]
+        for rename in speakerRenames ?? [] where rename.origin == origin && rename.revisionID == revision {
+            names[rename.speakerID] = rename
+        }
+        return names
+    }
+
+    /// Adds a name to the speaker in the selected transcript. An empty name restores automatic numbering.
+    @discardableResult
+    public mutating func renameSpeaker(in displayedSegment: TranscriptSegment, to name: String?) -> Bool {
+        let presentation = transcriptPresentation
+        guard let speakerID = displayedSegment.speakerID,
+              presentation.display.contains(where: { $0.id == displayedSegment.id && $0.speakerID == speakerID
+                  && $0.revisionID == displayedSegment.revisionID && $0.origin == displayedSegment.origin
+                  && $0.parentSegmentID == displayedSegment.parentSegmentID }) else { return false }
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rename = SpeakerRename(origin: presentation.origin, revisionID: presentation.origin == .final ? activeFinalRevisionID : nil,
+                                   speakerID: speakerID, name: trimmed.isEmpty ? nil : trimmed)
+        guard activeSpeakerRenames(origin: presentation.origin)[speakerID] != rename else { return true }
+        if speakerRenames == nil { speakerRenames = [] }
+        speakerRenames?.append(rename)
+        return true
+    }
+
+    /// Keeps the original summary fingerprint format independent of display language.
+    public var transcriptFingerprintInput: String {
+        exportTranscript(maximumBytes: Int.max, language: nil) ?? ""
+    }
+
+    func exportTranscript(maximumBytes: Int, language: InterfaceLanguage?) -> String? {
+        let segments = displaySegments
+        let labels = language.map { _ in TranscriptSpeakerLabels(segments: segments) }
         var result = ""
         var remaining = maximumBytes
-        for segment in displaySegments {
-            let name = segment.speakerName ?? segment.speakerID
+        for segment in segments {
+            let name: String?
+            if let labels, let language { name = labels.name(for: segment, language: language) }
+            else { name = TranscriptSpeakerLabels.fingerprintName(for: segment) }
             guard segment.text.utf8.count <= remaining, (name?.utf8.count ?? 0) <= remaining else { return nil }
             let speaker = name.map { " \($0):" } ?? ""
             let line = "\(result.isEmpty ? "" : "\n")[\(Self.timestamp(segment.start))]\(speaker) \(segment.text)"

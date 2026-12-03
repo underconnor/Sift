@@ -182,14 +182,22 @@ extension WorkspaceModel {
     }
 
     static func transcriptFingerprint(_ document: RecordingDocument) -> String {
-        SHA256.hash(data: Data(document.exportTranscript().utf8)).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data(document.transcriptFingerprintInput.utf8)).map { String(format: "%02x", $0) }.joined()
     }
     func summaryIsOutdated(_ document: RecordingDocument) -> Bool {
         guard let latest = document.summaryRevisions.last else { return false }
         return latest.transcriptFingerprint != Self.transcriptFingerprint(document)
     }
-    func summarizeLocally() {
-        guard recordingID == nil, let id = selection, !busyRecordings.contains(id) else { return }
+    func generateConfiguredSummary(id: UUID? = nil) {
+        guard let id = id ?? selection, recordingID != id, !busyRecordings.contains(id),
+              pendingCloudSaves[id] == nil, cloudTasks[id] == nil,
+              let document = documents.first(where: { $0.id == id }), !document.displaySegments.isEmpty,
+              document.status != .recording, document.status != .processing else { return }
+        if preferences.summaryExecution == .api {
+            requestConfiguredAPISummary(id: id, presetID: preferences.cloud.summaryPresetID, automatic: false)
+            return
+        }
+        guard recordingID == nil else { return }
         let frozen = preferences
         let navigationID = documentNavigationID
         launchLocal(id: id) { await self.generateSummary(id: id, preferences: frozen, navigationID: navigationID) }
@@ -253,7 +261,13 @@ extension WorkspaceModel {
             guard !Task.isCancelled else { return }
             await self.assignSpeakers(id: id, enabled: frozen.diarizationEnabled)
             guard !Task.isCancelled else { return }
-            if frozen.shouldSummarizeAfterStop { await self.generateSummary(id: id, preferences: frozen) }
+            if frozen.shouldSummarizeAfterStop {
+                if frozen.summaryExecution == .api {
+                    self.requestConfiguredAPISummary(id: id, presetID: frozen.cloud.summaryPresetID, automatic: true)
+                } else {
+                    await self.generateSummary(id: id, preferences: frozen)
+                }
+            }
         }
     }
     /// Mix only after originals are committed. Cancelling keeps both original tracks.
@@ -347,7 +361,8 @@ extension WorkspaceModel {
         localTasks[id] = Task {
             defer {
                 busyRecordings.remove(id); localTasks[id] = nil
-                Self.hasActiveWork = recordingID != nil || !busyRecordings.isEmpty
+                Self.hasActiveWork = recordingID != nil || !busyRecordings.isEmpty || !pendingCloudSaves.isEmpty
+                offerQueuedSummaryConsent()
                 if settingsActivated, recordingID == nil, busyRecordings.isEmpty { refreshLocalModels(prewarm: true) }
             }
             await operation()
@@ -360,7 +375,8 @@ extension WorkspaceModel {
         let model = LocalSummaryModel(rawValue: frozen.summaryModelID) ?? .recommended
         do {
             let fingerprint = Self.transcriptFingerprint(document)
-            let result = try await localAI.summary.generate(transcript: document.exportTranscript(), language: frozen.language.inferenceCode, model: model)
+            let result = try await localAI.summary.generate(transcript: document.exportTranscript(language: frozen.interfaceLanguage),
+                                                            language: frozen.language.inferenceCode, model: model)
             try Task.checkCancellation()
             let revision = SummaryRevision(modelID: model.provenanceID, transcriptFingerprint: fingerprint, content: result.summary, generatedTitle: result.title, condensedFromSections: result.condensedFromSections)
             guard saveGeneratedSummary(revision, id: id, replaceTitle: frozen.autoTitle, navigationID: navigationID) else { return }

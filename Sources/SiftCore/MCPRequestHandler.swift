@@ -89,13 +89,13 @@ public struct MCPRequestHandler: Sendable {
                 if !policy.mcpAllowAudio, params["name"] as? String == "get_audio" {
                     throw Failure(code: -32003, message: "Original audio access is disabled in Sift Settings.")
                 }
-                result = try callTool(params)
+                result = try callTool(params, language: policy.interfaceLanguage)
             case "resources/list":
                 let policy = try accessPreferences()
                 result = policy.mcpEnabled ? try listResources(params, allowAudio: policy.mcpAllowAudio) : ["resources": []]
             case "resources/read":
                 let policy = try requireAccess()
-                result = try readResource(params, allowAudio: policy.mcpAllowAudio)
+                result = try readResource(params, allowAudio: policy.mcpAllowAudio, language: policy.interfaceLanguage)
             default: throw Failure(code: -32601, message: "Unknown method.")
             }
             return ["jsonrpc": "2.0", "id": id, "result": result]
