@@ -9,8 +9,8 @@ Checked items state what was built and how it was checked. Open items require ad
 - [ ] Measure sustained resource use and controlled captions-on/off power with explicit attribution limits. Pilot interrupted by clamshell sleep; user deferred the repeat.
 - [x] Remove mouse-click focus outlines and repeat native keyboard navigation QA, including Settings arrows, Tab and a long library.
 - [x] Obtain independent Claude and agy critiques, resolve supported code findings, repeat source-matched checks and install 0.3.1 build 7. See [review and delivery evidence](docs/sustained-validation.md).
-- [ ] Repeat short native recording on final build 7 after the Mac is unlocked. Build 5 passed its earlier 77 s hardware smoke; it does not replace the final-runtime check.
-- [ ] Confirm hosted CI for the public correction commit.
+- [x] Repeat short native recording on final build 7: authorized silent microphone workflow saved 141.6365 s and finalized without error. Earlier build 5 system capture remains separately recorded. Actual user content was not a benchmark fixture.
+- [x] Confirm hosted CI for correction commit `827b23d8`: tests, scorer, app packaging, MCP and development artifact all passed. [Run 47046217800](https://github.com/underconnor/Sift/actions/runs/47046217800).
 
 ## Completed refinement pass
 

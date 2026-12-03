@@ -71,3 +71,12 @@ Demonstrate real local model inference, visible incremental text before stop, im
 - After the agent reported macOS clamshell sleep during the power trial, the user said keeping the Mac awake for the required window was not possible now: defer continuous measurement until later.
 - Do not restart the two-hour native run or uninterrupted power comparison in this pass. Complete supported code fixes, short QA, independent review and delivery.
 - Preserve the interrupted trial as failed evidence. Do not report it as a completed uninterrupted session or a valid captions-on/off power comparison.
+
+## 2026-12-03 — Silent lecture validation
+
+- The user requires silent validation during a lecture. Stop generated/public audio playback and keep audio output unchanged.
+- The user offers the actual lecture for recording validation. The agent asked about input and duration; with those optional answers still pending, it announced use of the existing microphone/Korean settings for a bounded two-minute check. This is an agent assumption, not a user-selected option; later user steering takes precedence.
+- Treat the lecture as the user's recording, stored in the normal app library. It is not a public QA fixture: retain the original and keep lecture content out of repository files and evaluator reports.
+- The two-hour controlled trial and power comparison remain deferred; this lecture does not replace those controlled measurements.
+
+- The user subsequently explicitly selected in-person microphone capture and continued recording until they manually stop it. The earlier bounded test had finished before this answer arrived. On reinspection a recording was already active; the agent preserved it, verified advancing elapsed time and live captions, and left it running. Do not stop, quit or replace the app while that user-controlled recording continues.
