@@ -6,6 +6,30 @@ import XCTest
 @testable import SiftLocal
 
 final class InstalledSpeechTests: XCTestCase {
+    func testFinishingPublicLiveSpeechPreservesTheAgreedEnding() async throws {
+        guard let path = ProcessInfo.processInfo.environment["SIFT_LOCAL_TEST_FLEURS"] else {
+            throw XCTSkip("Set SIFT_LOCAL_TEST_FLEURS to the prepared public FLEURS directory.")
+        }
+        let file = URL(fileURLWithPath: path).appendingPathComponent("ko/5681216825900757077.wav")
+        let engine = LocalTranscriptionEngine()
+        let session = try await engine.makeSession(modelID: "openai_whisper-large-v3-v20240930_626MB", language: "ko")
+        var confirmed: [TranscriptSegment] = []
+        var provisional: [TranscriptSegment] = []
+        try await LocalAudioFile.read(file) { samples, start in
+            for i in stride(from: 0, to: samples.count, by: 8000) {
+                let end = min(samples.count, i + 8000)
+                if let update = try await session.append(samples: Array(samples[i..<end]), startTime: start + Double(i) / 16_000) {
+                    confirmed += update.confirmed
+                    provisional = update.provisional
+                }
+            }
+        }
+        let visible = (confirmed + provisional).map(\.text)
+        XCTAssertTrue(visible.last?.hasSuffix("어울립니다.") == true)
+        let final = try await session.finish()
+        XCTAssertEqual((confirmed + final.confirmed).map(\.text), visible)
+    }
+
     func testShortTailDecisionRequiresWordAlignmentOfTheWholePrefix() async throws {
         func row(_ text: String, _ start: Float, _ end: Float) -> TranscriptionSegment {
             let tokens = text.split(separator: " ")
@@ -38,6 +62,23 @@ final class InstalledSpeechTests: XCTestCase {
             return []
         }
         XCTAssertEqual(single, [spokenTail])
+
+        let prior = row(" We have an agreement.", 0, 2.8)
+        let extra = row(" Take care.", 2.8, 4)
+        let candidate = [prior, extra]
+        let quietEnding = [Float](repeating: 0.04, count: 48_000) + [Float](repeating: 0.0003, count: 16_000)
+        let quieter = try await LocalWhisperRuntime.checkShortTail(candidate, duration: 4, samples: quietEnding) { [prior] }
+        XCTAssertEqual(quieter, [prior])
+        let alignedSpeech = try await LocalWhisperRuntime.checkShortTail(candidate, duration: 4, samples: quietEnding) { candidate }
+        XCTAssertEqual(alignedSpeech, candidate)
+        let distant = row(prior.text, 0, 2.2)
+        let uncertain = try await LocalWhisperRuntime.checkShortTail(candidate, duration: 4, samples: quietEnding) { [distant] }
+        XCTAssertEqual(uncertain, candidate)
+        let voiced = try await LocalWhisperRuntime.checkShortTail(candidate, duration: 4, samples: .init(repeating: 0.04, count: 64_000)) {
+            XCTFail("Sustained audio should preserve the longer tail without a second decode.")
+            return [prior]
+        }
+        XCTAssertEqual(voiced, candidate)
     }
 
     func testWordAlignmentChecksShortTailAgainstPublicSpeechFixtures() async throws {
@@ -66,6 +107,10 @@ final class InstalledSpeechTests: XCTestCase {
             signoff += try await runtime.decode(samples, language: "en", context: "").map(\.text).joined(separator: " ")
         }
         XCTAssertTrue(signoff.lowercased().contains("thank you"), "The genuine sign-off must remain.")
+        let file = try await LocalFileTranscript.transcribe(URL(fileURLWithPath: spokenThanks), startTime: 0) { samples, offset, align in
+            try await runtime.alignedFileSpan(samples, language: "en", context: "", offset: offset, alignWords: align)
+        }
+        XCTAssertTrue(file.map(\.text).joined(separator: " ").lowercased().contains("thank you"))
     }
 
     func testDefaultFileTranscriptionReturnsNoRowsForAuthorizedRoomNoise() async throws {

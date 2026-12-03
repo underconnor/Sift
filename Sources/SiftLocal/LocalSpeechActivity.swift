@@ -1,4 +1,5 @@
 import AVFoundation
+import Accelerate
 import SoundAnalysis
 
 /// The OS-supplied classifier runs locally. Its speech and whispering labels can
@@ -26,6 +27,16 @@ final class LocalSpeechActivity {
         let confidence: Double
     }
 
+    /// Give the classifier and decoder a usable level on very quiet input.
+    /// Cap the gain on near-silence and keep the captured PCM and timestamps intact.
+    static func analysisSamples(_ samples: [Float]) -> [Float]? {
+        guard !samples.isEmpty else { return nil }
+        let peak = vDSP.maximumMagnitude(samples)
+        guard peak > 0.000001 else { return nil }
+        guard peak < 0.01 else { return samples }
+        return vDSP.multiply(min(12, 0.01 / peak), samples)
+    }
+
     private final class Observer: NSObject, SNResultsObserving {
         let output: AsyncThrowingStream<Observation, Error>.Continuation
         init(_ output: AsyncThrowingStream<Observation, Error>.Continuation) { self.output = output }
@@ -46,14 +57,14 @@ final class LocalSpeechActivity {
     /// One instance belongs to one serialized live session or file job. Each bounded
     /// buffer is a fresh hypothesis; padding includes its final partial analysis window.
     func regions(in samples: [Float]) async throws -> [Range<Int>] {
-        guard samples.contains(where: { abs($0) > 0.000001 }) else { return [] }
+        guard let analysis = Self.analysisSamples(samples) else { return [] }
         let window = Int((request.windowDuration.seconds * Double(Self.rate)).rounded())
         let hop = max(1, window / 2)
         let size = window + ((max(0, samples.count - window) + hop - 1) / hop) * hop
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(size)),
               let data = buffer.floatChannelData?[0] else { throw LocalSpeechError.invalidAudio }
         buffer.frameLength = buffer.frameCapacity
-        samples.withUnsafeBufferPointer { data.update(from: $0.baseAddress!, count: $0.count) }
+        analysis.withUnsafeBufferPointer { data.update(from: $0.baseAddress!, count: $0.count) }
         if size > samples.count { (data + samples.count).update(repeating: 0, count: size - samples.count) }
 
         let analyzer = SNAudioStreamAnalyzer(format: format)

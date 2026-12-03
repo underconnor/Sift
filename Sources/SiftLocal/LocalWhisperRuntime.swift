@@ -1,4 +1,5 @@
 import Foundation
+import Accelerate
 import SiftCore
 import WhisperKit
 
@@ -70,10 +71,7 @@ actor LocalWhisperRuntime {
     }
 
     func decode(_ samples: [Float], language: String?, context: String) async throws -> [TranscriptSegment] {
-        let decoded = try await segments(samples, language: language, context: context, alignWords: false)
-        let checked = try await Self.checkShortTail(decoded, duration: Float(samples.count) / 16_000) {
-            try await self.segments(samples, language: language, context: context, alignWords: true)
-        }
+        let checked = try await checkedSegments(samples, language: language, context: context, alignWords: false)
         return checked.map { segment in
             TranscriptSegment(start: Double(segment.start), end: Double(segment.end),
                               text: segment.text.trimmingCharacters(in: .whitespacesAndNewlines), origin: .final)
@@ -81,23 +79,52 @@ actor LocalWhisperRuntime {
     }
 
     /// Keep the original unless a second, word-aligned pass reproduces the entire prefix alone.
-    static func checkShortTail(_ decoded: [TranscriptionSegment], duration: Float,
+    static func checkShortTail(_ decoded: [TranscriptionSegment], duration: Float, samples: [Float] = [],
                                align: () async throws -> [TranscriptionSegment]) async throws -> [TranscriptionSegment] {
         guard decoded.count >= 2, let tail = decoded.last else { return decoded }
         let preceding = decoded[decoded.count - 2]
-        guard preceding.end - preceding.start >= 3, tail.end - tail.start <= 0.85,
-              abs(tail.start - preceding.end) <= 0.12, duration - tail.end <= 1 else { return decoded }
+        guard abs(tail.start - preceding.end) <= 0.12, duration - tail.end <= 1 else { return decoded }
+        let tailLength = tail.end - tail.start
+        let shortTail = preceding.end - preceding.start >= 3 && tailLength <= 0.85
+        if !shortTail {
+            guard tailLength >= 0.5, tailLength <= 1.5, preceding.end - preceding.start >= 2 * tailLength,
+                  hasQuietEnding(samples, preceding: preceding, tail: tail) else { return decoded }
+        }
         let aligned = try? await align()
         try Task.checkCancellation()
         guard let aligned, !aligned.isEmpty, aligned.allSatisfy({ $0.words?.isEmpty == false }) else { return decoded }
+        if !shortTail {
+            guard let lastWord = aligned.last?.words?.last, abs(lastWord.end - tail.start) <= 0.25 else { return decoded }
+        }
         let prefix = decoded.dropLast().map(\.text).joined().filter { !$0.isWhitespace }
         let supported = aligned.map(\.text).joined().filter { !$0.isWhitespace }
         return supported == prefix ? Array(decoded.dropLast()) : decoded
     }
 
+    private static func hasQuietEnding(_ samples: [Float], preceding: TranscriptionSegment, tail: TranscriptionSegment) -> Bool {
+        let start = Int(preceding.start * 16_000)
+        let boundary = Int(tail.start * 16_000)
+        let end = Int(tail.end * 16_000)
+        guard start >= 0, start < boundary, boundary <= end - 8_000, end <= samples.count else { return false }
+        // Only consider an extended candidate whose final half second is at least 24 dB
+        // quieter than the preceding speech. Alignment must also locate the boundary.
+        let priorLevel = vDSP.rootMeanSquare(samples[start..<boundary])
+        let endingLevel = vDSP.rootMeanSquare(samples[(end - 8_000)..<end])
+        return priorLevel > 0 && endingLevel < priorLevel / 16
+    }
+
+    private func checkedSegments(_ samples: [Float], language: String?, context: String,
+                                 alignWords: Bool) async throws -> [TranscriptionSegment] {
+        let decoded = try await segments(samples, language: language, context: context, alignWords: alignWords)
+        guard !alignWords else { return decoded }
+        return try await Self.checkShortTail(decoded, duration: Float(samples.count) / 16_000, samples: samples) {
+            try await self.segments(samples, language: language, context: context, alignWords: true)
+        }
+    }
+
     func alignedFileSpan(_ samples: [Float], language: String?, context: String, offset: Double,
                                  alignWords: Bool) async throws -> [LocalFilePiece] {
-        let result = try await segments(samples, language: language, context: context, alignWords: alignWords)
+        let result = try await checkedSegments(samples, language: language, context: context, alignWords: alignWords)
         let duration = Double(samples.count) / 16_000
         return result.flatMap { segment -> [LocalFilePiece] in
             let group = UUID()
@@ -118,7 +145,7 @@ actor LocalWhisperRuntime {
     /// Actor isolation alone doesn't serialize async Core ML calls across suspension points.
     private func segments(_ samples: [Float], language: String?, context: String,
                           alignWords: Bool) async throws -> [TranscriptionSegment] {
-        guard samples.contains(where: { abs($0) > 0.000001 }) else { return [] }
+        guard let analysis = LocalSpeechActivity.analysisSamples(samples) else { return [] }
         if busy {
             await withCheckedContinuation { waiting.append($0) }
         } else {
@@ -138,7 +165,7 @@ actor LocalWhisperRuntime {
             temperature: 0, temperatureFallbackCount: 1, usePrefillPrompt: true, detectLanguage: language == nil,
             skipSpecialTokens: true, withoutTimestamps: false, wordTimestamps: alignWords,
             promptTokens: hint, suppressBlank: true, concurrentWorkerCount: 1)
-        let results: [TranscriptionResult] = try await kit.transcribe(audioArray: samples, decodeOptions: options, callback: { _ in
+        let results: [TranscriptionResult] = try await kit.transcribe(audioArray: analysis, decodeOptions: options, callback: { _ in
             Task.isCancelled ? false : nil
         })
         try Task.checkCancellation()

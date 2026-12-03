@@ -119,6 +119,7 @@ struct WorkspaceView: View {
         .onChange(of: model.recordingID) { _, id in
             if id != nil { showTable = false; model.search = "" }
         }
+        .modifier(KeyboardFocusScope())
     }
 
     private var sidebar: some View {
@@ -225,7 +226,7 @@ struct WorkspaceView: View {
         let ordered = model.categories.filter { !collapsedCategories.contains($0.id) || !model.search.isEmpty }.flatMap { groups[$0.id] ?? [] }
             + ((!collapsedCategories.contains(nil) || model.categories.isEmpty || !model.search.isEmpty) ? (groups[nil] ?? []) : [])
         guard !ordered.isEmpty else { return }
-        let current = ordered.firstIndex { $0.id == model.selection }
+        let current = ordered.firstIndex { $0.id == (focusedRecording ?? model.selection) }
         let target: UUID?
         if direction == .up { target = ordered[max(0, (current ?? 1) - 1)].id }
         else if direction == .down { target = ordered[min(ordered.count - 1, (current ?? -1) + 1)].id }
@@ -259,8 +260,8 @@ struct WorkspaceView: View {
         }.frame(maxWidth: .infinity, minHeight: 30, alignment: .leading).contentShape(Rectangle()) }
             .buttonStyle(.plain).foregroundStyle(.primary)
             .id(document.id)
-            .focusable().focused($focusedRecording, equals: document.id).focusEffectDisabled()
-            .overlay { if focusedRecording == document.id { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.5), lineWidth: 1.5) } }
+            .focusable().focused($focusedRecording, equals: document.id)
+            .modifier(KeyboardFocusRing(focused: focusedRecording == document.id))
             .onKeyPress(.downArrow) { moveRecording(.down); return .handled }
             .onKeyPress(.upArrow) { moveRecording(.up); return .handled }
             .listRowBackground(!showTable && model.selection == document.id ? Color.primary.opacity(0.08) : .clear)

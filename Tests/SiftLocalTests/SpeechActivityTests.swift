@@ -4,6 +4,50 @@ import XCTest
 @testable import SiftLocal
 
 final class SpeechActivityTests: XCTestCase {
+    func testAnalysisGainHasHeadroomAndACap() throws {
+        let quiet: [Float] = [-0.0002, 0.0001]
+        let adjusted = try XCTUnwrap(LocalSpeechActivity.analysisSamples(quiet))
+        XCTAssertEqual(adjusted[0], quiet[0] * 12, accuracy: 0.0000001)
+        XCTAssertEqual(adjusted[1], quiet[1] * 12, accuracy: 0.0000001)
+        XCTAssertEqual(quiet, [-0.0002, 0.0001])
+        let target = try XCTUnwrap(LocalSpeechActivity.analysisSamples([-0.005, 0.002]))
+        XCTAssertEqual(target[0], -0.01, accuracy: 0.0000001)
+        XCTAssertEqual(LocalSpeechActivity.analysisSamples([-0.02, 0.01]), [-0.02, 0.01])
+        XCTAssertNil(LocalSpeechActivity.analysisSamples([0, 0]))
+    }
+
+    func testVeryQuietPublicSpeechReachesTheFileDecoder() async throws {
+        guard let path = ProcessInfo.processInfo.environment["SIFT_LOCAL_TEST_FLEURS"] else {
+            throw XCTSkip("Set SIFT_LOCAL_TEST_FLEURS to the prepared public FLEURS directory.")
+        }
+        let root = URL(fileURLWithPath: path)
+        for name in ["ko/5012287182929780013-quiet.wav", "ko/13564194454706287497-quiet.wav",
+                     "en/17897122138146023259-quiet.wav"] {
+            var frames = 0
+            _ = try await LocalFileTranscript.transcribe(root.appendingPathComponent(name), startTime: 0) { samples, _, _ in
+                frames += samples.count
+                return []
+            }
+            XCTAssertGreaterThan(frames, 2 * 16_000, name)
+        }
+    }
+
+    func testVeryQuietNoiseAndSilenceStayOutsideTheSpeechGate() async throws {
+        let activity = try LocalSpeechActivity()
+        var rng: UInt32 = 42
+        var noise: [Float] = []
+        for i in 0..<(6 * 16_000) {
+            rng = rng &* 1664525 &+ 1013904223
+            let random = Float(rng) / Float(UInt32.max) - 0.5
+            let hum = 0.0002 * sin(2 * .pi * 80 * Double(i) / 16_000)
+            noise.append(Float(hum) + random * (i % 6400 < 20 ? 0.002 : 0.0004))
+        }
+        for input in [noise, [Float](repeating: 0, count: noise.count)] {
+            let regions = try await activity.regions(in: input)
+            XCTAssertTrue(regions.isEmpty)
+        }
+    }
+
     func testRoomLikeNoiseWithClicksNeverInvokesSpeechDecoder() async throws {
         let activity = try LocalSpeechActivity()
         let session = LocalCaptionSession(activity: activity) { _ in

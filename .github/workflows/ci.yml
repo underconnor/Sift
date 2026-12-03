@@ -14,6 +14,8 @@ jobs:
         run: swift --version
       - name: Tests
         run: swift test
+      - name: Accuracy scorer tests
+        run: python3 scripts/accuracy-test.py
       - name: Build application
         run: bash scripts/build-app.sh
       - name: MCP protocol smoke test

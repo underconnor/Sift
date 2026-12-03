@@ -57,3 +57,17 @@ Demonstrate real local model inference, visible incremental text before stop, im
 - Add Cmd+K search and search-index creation/rebuild/management settings.
 - Continue improving recording/document management in the direction of Notion.
 - The user authorizes handling recurring microphone and other necessary app-use permission prompts through computer use. System authentication that requires the user cannot be invented or bypassed.
+
+## 2026-12-03 — Accuracy, sustained recording and pointer focus
+
+- Continue local Korean and English transcription accuracy validation against public reference speech.
+- Measure actual wall-clock long-session recording and power use; distinguish accelerated fixtures, real capture, process resource proxies and measured energy.
+- Obtain independent evaluator feedback, fix supported problems, and repeat QA before delivery.
+- Remove the unwanted outline shown by mouse clicks, while keeping keyboard focus and navigation accessible.
+- Retain the prior local-first scope and preserve existing recordings; this request does not authorize cloud sync or private recordings as test fixtures.
+
+## 2026-12-03 — Defer uninterrupted measurements
+
+- After the agent reported macOS clamshell sleep during the power trial, the user said keeping the Mac awake for the required window was not possible now: defer continuous measurement until later.
+- Do not restart the two-hour native run or uninterrupted power comparison in this pass. Complete supported code fixes, short QA, independent review and delivery.
+- Preserve the interrupted trial as failed evidence. Do not report it as a completed uninterrupted session or a valid captions-on/off power comparison.

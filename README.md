@@ -6,6 +6,8 @@ Sift는 마이크와 시스템 오디오를 녹음하면서 한국어·영어 �
 
 **개발 중인 로컬 우선 프리뷰입니다.** [TODO](TODO.md) · [로컬 검증](docs/local-verification.md) · [이전 검증](docs/verification.md) · [사용자 요구사항](docs/user-instructions.md) · [요구사항 대조표](docs/requirements-matrix.md). 인식률과 배터리 수명은 환경에 따라 달라지며, 소수의 테스트 음성은 일반적인 정확도 평가를 대신하지 않습니다. API 연결·예산 기능은 구현하고 로컬 테스트를 마쳤으며, 실제 유료 호출은 아직 검증하지 않았습니다. 기기 간 클라우드 동기화는 보류했습니다.
 
+공개 한국어·영어 낭독 음성 64개를 정답 문장과 대조한 [전사 품질 측정](docs/local-accuracy-validation.md)을 추가했습니다. 같은 음성으로 수정 전후를 비교하고, 작은 음량·잡음·무음과 실시간 세션을 따로 검사합니다. [연속 녹음·전력 검증](docs/sustained-validation.md)은 사용자 요청으로 보류했습니다. 실제 앱의 짧은 녹음 시험과 잠자기로 중단된 전력 시험은 따로 기록합니다.
+
 ## 시작하기
 
 macOS 14 이상과 Swift 6 도구 체인이 필요합니다. 로컬 화자 분리는 Apple Silicon 및 macOS 15 이상에서 사용할 수 있습니다. 빌드는 고정 버전 WhisperKit/SpeakerKit과 검증된 llama.cpp 실행 파일을 내려받습니다.

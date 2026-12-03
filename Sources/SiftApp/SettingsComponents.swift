@@ -57,8 +57,7 @@ struct SettingsChoice: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).focusable()
-        .focused($focused).focusEffectDisabled()
-        .overlay { if focused { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.5), lineWidth: 1.5) } }
+        .focused($focused).modifier(KeyboardFocusRing(focused: focused))
         .onHover { hovering = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: selected)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)

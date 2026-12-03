@@ -2,7 +2,17 @@
 
 Checked items state what was built and how it was checked. Open items require additional evidence on a Mac, in a client, or against the provider. The [verification record](docs/verification.md) describes the fixtures, hands-on checks and remaining limits.
 
-## Refinement pass (after the local recording core)
+## Current validation pass
+
+- [x] Measure referenced public human Korean/English local accuracy and document sample selection, normalization and stress cases. See [accuracy report](docs/local-accuracy-validation.md).
+- [ ] Complete actual two-hour wall-clock native recording/transcription. Deferred by the user; the short native and PCM tests do not replace it.
+- [ ] Measure sustained resource use and controlled captions-on/off power with explicit attribution limits. Pilot interrupted by clamshell sleep; user deferred the repeat.
+- [x] Remove mouse-click focus outlines and repeat native keyboard navigation QA, including Settings arrows, Tab and a long library.
+- [x] Obtain independent Claude and agy critiques, resolve supported code findings, repeat source-matched checks and install 0.3.1 build 7. See [review and delivery evidence](docs/sustained-validation.md).
+- [ ] Repeat short native recording on final build 7 after the Mac is unlocked. Build 5 passed its earlier 77 s hardware smoke; it does not replace the final-runtime check.
+- [ ] Confirm hosted CI for the public correction commit.
+
+## Completed refinement pass
 
 - [x] Cross-check every original instruction against implemented behavior and current QA evidence.
 - [x] Improve small text/controls and replace dropdown-heavy model/input settings with clearer choices.

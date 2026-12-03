@@ -101,6 +101,7 @@ struct SettingsView: View {
                                "Sift will keep a copy of the damaged file in your library and reset preferences. The monthly spending limit will be $0. MCP and original audio access will be off. Your recordings and documents will be kept."))
         }
         .onAppear { model.activateLocalModels() }
+        .modifier(KeyboardFocusScope())
     }
 
     private var general: some View {
@@ -189,10 +190,10 @@ private struct SettingsNavigation: View {
                             .background(Color.primary.opacity(selected ? 0.09 : hovered == item ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).focusable().focused($focused, equals: item).focusEffectDisabled()
+                    .buttonStyle(.plain).focusable().focused($focused, equals: item)
+                    .modifier(KeyboardFocusRing(focused: focused == item))
                     .onKeyPress(.downArrow) { movePage(by: 1); return .handled }
                     .onKeyPress(.upArrow) { movePage(by: -1); return .handled }
-                    .overlay { if focused == item { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.5), lineWidth: 1.5) } }
                     .onHover { inside in
                         if inside { hovered = item } else if hovered == item { hovered = nil }
                     }
@@ -215,11 +216,11 @@ private struct SettingsNavigation: View {
     }
 
     private func movePage(by delta: Int) {
-        guard let position = SettingsPage.allCases.firstIndex(of: page) else { return }
+        guard let position = SettingsPage.allCases.firstIndex(of: focused ?? page) else { return }
         let index = position + delta
         guard SettingsPage.allCases.indices.contains(index) else { return }
-        page = SettingsPage.allCases[index]
-        let target = page
-        DispatchQueue.main.async { if page == target { focused = target } }
+        let target = SettingsPage.allCases[index]
+        focused = target
+        page = target
     }
 }
