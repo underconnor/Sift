@@ -1,4 +1,4 @@
-# Provider presets and local cost estimates
+# Provider presets and API call limits
 
 Official documentation checked December 3, 2026. Initial providers are OpenAI, Deepgram, and Anthropic. One user-owned Keychain item per provider suffices. The local recording/caption pipeline stays independent. Each cloud action requires approval for its recipient, model and actual payload.
 
@@ -10,13 +10,15 @@ Official documentation checked December 3, 2026. Initial providers are OpenAI, D
 
 OpenAI uses HTTPS Bearer auth on `/v1/audio/transcriptions` and `/v1/responses`. Existing JSON summary responses use `store:false`. Anthropic and Deepgram need different fixed hosts, header names and response schemas. Preserve the existing ephemeral session, refused redirects, bounded response bodies, private diagnostic messages and strict timestamp validation. [OpenAI authentication](https://developers.openai.com/api/reference/overview/) · [Deepgram utterances](https://developers.deepgram.com/docs/utterances/) · [Deepgram data policy](https://developers.deepgram.com/trust-security/your-data)
 
-## Estimates and privacy
+## Call limits and privacy
 
-Each physical request, retry and dual transcription pass reserves estimated cost before transmission. Failed, canceled or interrupted requests remain counted if their outcome is uncertain. Successful provider-reported usage is priced locally using the dated catalog; this is not a provider invoice. Monthly limits cover this library's UTC calendar month. Taxes, other apps, promotions, account-specific rates and prepaid balances are outside this estimate. Zero is a valid budget; a blank budget disables the limit. Budget edits apply to newly approved jobs; already-running jobs keep the approved ceiling and can be cancelled from their document.
+From 0.4.0 the only configurable limit is a number of inference attempts per library per UTC month. Zero blocks inference, while an empty field removes the cap. Settings apply to new jobs. A previously enforced monetary cap migrates to zero until the owner sets a count. Model discovery does not count. Each audio part, dual pass and retry reserves one call under a lock before sending. Failed or interrupted attempts still count. Audio length predicts the number of parts shown at consent, but retries, gaps and concurrent jobs can change actual usage. A full usage log (32 MiB per month) stops further requests.
+
+The dated rates above describe the legacy estimate fields kept for local usage records. The UI does not require a budget or enforce a dollar amount. Account limits, invoices and credits belong to the provider.
 
 Keys are stored per provider in Keychain. Audio or transcript text is sent only after per-recording approval. Reference text requires its own explicit inclusion. Reference-conditioned transcription is stored separately, and existing user edits and original audio remain available. If a response cannot be saved, the app retains it for a local save retry and warns before discarding it.
 
-Sources cover published API contracts and published base prices. No keys accessed, no provider inference requested, and no accuracy measurement performed for this research.
+The December 3 research used public documentation. On December 13 a separate authorized live check sent a short synthetic transcript to GPT-6 Luna twice. Legacy JSON mode returned HTTP 400 for the input JSON requirement. The new strict object schema returned HTTP 200 with a parsed title and summary. Other services were tested with local fixtures only for this change.
 
 ## Implementation and verification
 

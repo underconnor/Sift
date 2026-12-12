@@ -9,6 +9,13 @@ public struct CloudSummaryResult: Sendable {
 }
 
 public struct CloudInferenceService: Sendable {
+    /// Preflight only. The ledger enforces the cap against actual attempts, including retries.
+    public static func expectedCalls(preset: CloudPreset, seconds: Double) -> Int {
+        guard preset.kind == .transcription, seconds.isFinite, seconds > 0 else { return 1 }
+        let chunks = ceil(seconds / Double(AudioParts.maximumSeconds))
+        return Int(exactly: chunks * (preset.id == "sift-dual-pass" ? 2 : 1)) ?? Int.max
+    }
+
     private let ledger: CloudUsageLedger
     private let preferences: CloudPreferences
     private let transport: TranscriptionService.Transport
@@ -27,7 +34,7 @@ public struct CloudInferenceService: Sendable {
     private func service(_ id: UUID, _ presetID: String, _ kind: CloudTaskKind) throws -> TranscriptionService {
         guard preferences.isValid, let preset = CloudCatalog.preset(id: presetID), preset.kind == kind else { throw ProviderError.model }
         let meter = CloudRequestMeter(ledger: ledger, recordingID: id, preset: preset,
-                                      budget: preferences.stopAtBudget ? preferences.monthlyBudgetUSD : nil)
+                                      callLimit: preferences.monthlyCallLimit)
         return TranscriptionService(summaryModelID: preset.modelID, chunkSeconds: chunkSeconds, billing: meter, transport: transport)
     }
     public func transcribe(audioURL: URL, recordingID: UUID, presetID: String, language: String,
@@ -63,17 +70,17 @@ struct CloudRequestMeter: Sendable {
     let ledger: CloudUsageLedger
     let recordingID: UUID
     let preset: CloudPreset
-    let budget: Double?
+    let callLimit: Int?
     private let reconciliationFailed = OSAllocatedUnfairLock(initialState: false)
-    init(ledger: CloudUsageLedger, recordingID: UUID, preset: CloudPreset, budget: Double?) {
+    init(ledger: CloudUsageLedger, recordingID: UUID, preset: CloudPreset, callLimit: Int?) {
         self.ledger = ledger
         self.recordingID = recordingID
         self.preset = preset
-        self.budget = budget
+        self.callLimit = callLimit
     }
     var warnings: [String] {
         reconciliationFailed.withLock { failed in
-            failed ? ["서비스 응답을 받았지만 사용 내역을 갱신하지 못했습니다. 예약한 예상 금액을 유지합니다."] : []
+            failed ? ["서비스 응답을 받았지만 사용 내역을 갱신하지 못했습니다. 이 요청은 호출 횟수에 포함됩니다."] : []
         }
     }
     private func settle(id: UUID, status: CloudUsageStatus, estimatedUSD: Double? = nil, audioSeconds: Double? = nil,
@@ -95,7 +102,7 @@ struct CloudRequestMeter: Sendable {
         let cost = rate.estimatedUSD(audioSeconds: seconds ?? 0, inputBytes: request.httpBody?.count ?? 0)
         try Task.checkCancellation()
         let id = try ledger.reserve(recordingID: recordingID, preset: preset, modelID: modelID, estimatedUSD: cost,
-                                    budgetUSD: budget, audioSeconds: seconds, at: reservedAt)
+                                    callLimit: callLimit, audioSeconds: seconds, at: reservedAt)
         let reply: (Data, HTTPURLResponse)
         do { reply = try await transport(request) }
         catch {

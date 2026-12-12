@@ -99,3 +99,13 @@ Demonstrate real local model inference, visible incremental text before stop, im
 - Clicking transcript text moves to that passage's audio position; dragging/selecting text must remain reliable and must not seek.
 - Collapsing the sidebar must permit a narrower window.
 - Extend scrolling behind the floating glass playback surface; refine the scrollbar rather than stopping it above the player.
+
+## 2026-12-13 — recording, API and release preparation
+
+- Double-click a sidebar recording to rename it. Seek from timestamps and the timeline, except during recording.
+- Explain the existing reference-assisted transcription pipeline and practical accuracy improvements.
+- Add pause and resume to the recording document. Keep the sidebar free of pause buttons.
+- Add About with developer, license and installed version.
+- Diagnose the summary HTTP 400 response, retain model selection and replace money-based limits with a call-count limit. The user authorized real API checks with short synthetic text.
+- Prepare distribution and report what is ready. Keep private recordings out of QA and releases.
+- No existing notarization profile. Prepare a Developer ID signed distribution only. Do not submit to Apple or publish a binary release.

@@ -20,11 +20,12 @@ public struct CloudUsageSnapshot: Sendable {
     public var uncertainUSD: Double { entries.filter { $0.status == .uncertain || $0.status == .reserved }.reduce(0) { $0 + $1.estimatedUSD } }
 }
 public enum CloudUsageError: Error, LocalizedError {
-    case budgetExceeded, invalidAmount, invalidLedger
+    case callLimitReached, invalidAmount, invalidLedger, ledgerFull
     public var errorDescription: String? {
         switch self {
-        case .budgetExceeded: "이번 달 Sift 예상 사용액이 예산을 초과하여 요청을 보내지 않았습니다."
-        case .invalidAmount: "예상 비용 또는 월 예산을 확인해 주세요."
+        case .callLimitReached: "이번 달 API 호출 한도에 도달했습니다. 설정에서 호출 한도를 변경할 수 있습니다."
+        case .ledgerFull: "이번 달 API 사용 기록이 저장 용량에 도달해 추가 전송을 중지했습니다."
+        case .invalidAmount: "API 사용 기록의 값이 올바르지 않습니다."
         case .invalidLedger: "사용 내역을 확인할 수 없어 비용이 발생하는 요청을 중지했습니다."
         }
     }
@@ -52,7 +53,7 @@ public struct CloudUsageLedger: Sendable {
     }
     private static func save(_ entries: [CloudUsageEntry], in directory: LibraryDirectory, file: String) throws {
         let data = try JSONEncoder().encode(entries)
-        guard data.count <= fileLimit else { throw LibraryError.fileTooLarge }
+        guard data.count <= fileLimit else { throw CloudUsageError.ledgerFull }
         try directory.replace(file, with: data)
     }
     private static func amount(_ value: Double, round: FloatingPointRoundingRule = .up) throws -> Int64 {
@@ -68,20 +69,12 @@ public struct CloudUsageLedger: Sendable {
     }
 
     public func reserve(recordingID: UUID, preset: CloudPreset, modelID: String, estimatedUSD: Double,
-                        budgetUSD: Double?, audioSeconds: Double? = nil, at date: Date = Date()) throws -> UUID {
+                        callLimit: Int?, audioSeconds: Double? = nil, at date: Date = Date()) throws -> UUID {
         let cost = try Self.amount(estimatedUSD)
-        let limit = try budgetUSD.map { try Self.amount($0, round: .down) }
         let dir = try directory(), file = Self.file(for: date)
         return try dir.withLock(exclusive: true) {
             var entries = try Self.read(dir, file: file)
-            if let limit {
-                var remaining = limit
-                for entry in entries {
-                    guard entry.nanoUSD <= remaining else { throw CloudUsageError.budgetExceeded }
-                    remaining -= entry.nanoUSD
-                }
-                guard cost <= remaining else { throw CloudUsageError.budgetExceeded }
-            }
+            if let callLimit, entries.count >= callLimit { throw CloudUsageError.callLimitReached }
             let id = UUID()
             entries.append(.init(id: id, recordingID: recordingID, createdAt: date, provider: preset.provider,
                                  presetID: preset.id, modelID: modelID, rateDate: preset.rateDate, status: .reserved,

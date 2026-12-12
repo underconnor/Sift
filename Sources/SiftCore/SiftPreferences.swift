@@ -130,8 +130,7 @@ public struct SiftPreferences: Hashable, Codable, Sendable {
 
     public static var recoveryDefaults: Self {
         var settings = Self()
-        settings.cloud.monthlyBudgetUSD = 0
-        settings.cloud.stopAtBudget = true
+        settings.cloud.monthlyCallLimit = 0
         return settings
     }
 

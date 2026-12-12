@@ -8,6 +8,7 @@ struct WorkspaceView: View {
     @State private var deleteTarget: RecordingDocument?
     @State private var showTable = false
     @State private var renamedCategory: RecordingCategory?
+    @State private var renamedRecording: RecordingTitleRename?
     @State private var tableCategory: UUID?
     @State private var tableSort = LibrarySort.updated
     @State private var showingPendingResults = false
@@ -113,6 +114,10 @@ struct WorkspaceView: View {
                     }.keyboardShortcut(.defaultAction).disabled(categoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }.padding(24).frame(width: 360)
+        }
+        .sheet(item: $renamedRecording) { target in
+            RecordingTitleEditor(target: target)
+                .environmentObject(model).siftInterfaceLanguage(model.preferences.interfaceLanguage)
         }
         .confirmationDialog(language.text("녹음을 삭제할까요?", "Delete this recording?"), isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }), titleVisibility: .visible) {
             Button(language.text("녹음과 자료 삭제", "Delete recording and attachments"), role: .destructive) { if let document = deleteTarget { model.deleteRecording(document.id) }; deleteTarget = nil }
@@ -254,6 +259,7 @@ struct WorkspaceView: View {
             }
         }.frame(maxWidth: .infinity, minHeight: 30, alignment: .leading).contentShape(Rectangle()) }
             .buttonStyle(.plain).foregroundStyle(.primary)
+            .simultaneousGesture(TapGesture(count: 2).onEnded { beginRename(document.id) })
             .id(document.id)
             .focusable().focused($focusedRecording, equals: document.id)
             .modifier(KeyboardFocusRing(focused: focusedRecording == document.id))
@@ -262,6 +268,7 @@ struct WorkspaceView: View {
             .listRowBackground(!showTable && model.selection == document.id ? Color.primary.opacity(0.08) : .clear)
             .accessibilityAddTraits(!showTable && model.selection == document.id ? .isSelected : [])
             .help(document.title).contextMenu {
+            Button(language.text("이름 변경…", "Rename…")) { beginRename(document.id) }
             Menu(language.text("카테고리로 이동", "Move to category")) {
                 Button(language.text("미분류", "Uncategorized")) { model.patch(id: document.id) { $0.categoryID = nil } }
                 ForEach(model.categories) { category in
@@ -341,6 +348,11 @@ struct WorkspaceView: View {
         model.tab = lastTabs[id] ?? .transcript
     }
 
+    private func beginRename(_ id: UUID) {
+        select(id)
+        renamedRecording = DocumentTextWriter.shared.beginRename(id: id, model: model)
+    }
+
     private func recordingAction() {
         showTable = false
         if model.recordingID == nil && !model.startingRecording {
@@ -349,6 +361,38 @@ struct WorkspaceView: View {
         } else {
             Task { await model.stopRecording() }
         }
+    }
+}
+
+private struct RecordingTitleEditor: View {
+    @EnvironmentObject private var model: WorkspaceModel
+    @Environment(\.interfaceLanguage) private var language
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var editing: Bool
+    let target: RecordingTitleRename
+    @State private var title: String
+    @State private var error: String?
+
+    init(target: RecordingTitleRename) {
+        self.target = target
+        _title = State(initialValue: target.originalTitle)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(language.text("녹음 이름 변경", "Rename recording")).font(.headline)
+            TextField(language.text("녹음 제목", "Recording title"), text: $title)
+                .textFieldStyle(.roundedBorder).focused($editing)
+            if let error { Text(error).font(.callout).foregroundStyle(.secondary) }
+            HStack {
+                Spacer()
+                Button(language.text("취소", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(language.text("저장", "Save")) {
+                    if DocumentTextWriter.shared.rename(target, to: title, model: model) { dismiss() }
+                    else { error = model.errorMessage ?? language.text("제목을 저장하지 못했습니다.", "Could not save the title.") }
+                }.keyboardShortcut(.defaultAction).disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(24).frame(width: 360).onAppear { editing = true }
     }
 }
 

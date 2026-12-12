@@ -32,8 +32,12 @@ final class LocalPCMTests: XCTestCase {
     }
 
     private func sample(_ pcm: AVAudioPCMBuffer, at host: Double) throws -> CMSampleBuffer {
+        try sample(pcm, timestamp: CMTime(seconds: host, preferredTimescale: 1_000_000_000))
+    }
+
+    private func sample(_ pcm: AVAudioPCMBuffer, timestamp: CMTime) throws -> CMSampleBuffer {
         let timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: Int32(pcm.format.sampleRate)),
-                                        presentationTimeStamp: CMTime(seconds: host, preferredTimescale: 1_000_000_000),
+                                        presentationTimeStamp: timestamp,
                                         decodeTimeStamp: .invalid)
         let sample = try CMSampleBuffer(dataBuffer: nil, formatDescription: pcm.format.formatDescription,
                                         numSamples: Int(pcm.frameLength), sampleTimings: [timing],
@@ -51,6 +55,77 @@ final class LocalPCMTests: XCTestCase {
             result.append(contentsOf: chunk.samples)
         }
         return result
+    }
+
+    func testUntimedScreenCapturePacketCannotReenterAudioAfterResume() async throws {
+        let folder = try directory()
+        let io = CaptureAudioIO(directory: folder, source: .system, onLevel: { _ in }, onFailure: { _ in })
+        let origin = try io.arm()
+        let pcm = try buffer(rate: 16_000, frames: 8, amplitudes: [0.5])
+        try io.queue.sync { io.acceptSystem(try sample(pcm, at: origin), clock: nil) }
+        io.setPaused(true, at: origin + 0.001)
+        io.setPaused(false, at: origin + 0.002)
+        let untimed = try sample(pcm, timestamp: .invalid)
+        io.queue.sync { io.acceptSystem(untimed, clock: nil) }
+        let result = await io.seal(at: origin + 0.01)
+        XCTAssertNotNil(result.error)
+        let asset = try XCTUnwrap(result.assets.first)
+        XCTAssertEqual(asset.duration, 8.0 / 16_000, accuracy: 0.000_001)
+    }
+
+    func testPauseClipsDelayedPacketsAndJoinsOriginalsAndLivePCMOnTheSameFrame() async throws {
+        let store = try LibraryStore(rootURL: directory())
+        var recording = RecordingDocument(title: "Synthetic paused session")
+        recording.status = .recording
+        try store.save(recording)
+        let folder = try store.directory(for: recording.id)
+        let chunks = ReceivedChunks()
+        let io = CaptureAudioIO(directory: folder, source: .mixed, onLevel: { _ in }, onFailure: { XCTFail($0) },
+                                onPCMChunk: { chunks.append($0) })
+        let origin = try io.arm()
+        // The audio queue may receive these packets after the user has already resumed and paused again.
+        io.setPaused(true, at: origin + 0.10)
+        io.setPaused(false, at: origin + 0.40)
+        io.setPaused(true, at: origin + 0.50)
+        let mic = try buffer(rate: 16_000, frames: 8_800, amplitudes: [0.25])
+        let system = try buffer(rate: 16_000, frames: 8_800, amplitudes: [-0.25])
+        for (pcm, amplitude) in [(mic, Float(0.25)), (system, Float(-0.25))] {
+            let values = pcm.floatChannelData![0]
+            for index in 0..<1_600 { values[index] = amplitude }
+            for index in 1_600..<6_400 { values[index] = 0.95 }
+            for index in 6_400..<8_000 { values[index] = amplitude * 2 }
+            for index in 8_000..<8_800 { values[index] = 0.95 }
+        }
+        io.acceptMicrophone(mic, time: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: origin)))
+        let desktop = try sample(system, at: origin)
+        io.queue.sync { io.acceptSystem(desktop, clock: nil) }
+        let stale = try buffer(rate: 16_000, frames: 800, amplitudes: [0.95])
+        io.acceptMicrophone(stale, time: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: origin + 0.20)))
+        io.queue.sync { io.acceptTap(stale, host: origin + 0.20) }
+        let recovery = try store.captureRecoveryCandidates(id: recording.id)
+        XCTAssertEqual(Set(recovery.map(\.relativePath)), ["microphone.caf", "system.caf"])
+        for candidate in recovery {
+            let open = try AVAudioFile(forReading: folder.appendingPathComponent(candidate.relativePath))
+            XCTAssertEqual(open.length, 3_200)
+        }
+        let result = await io.seal(at: origin + 0.90)
+        XCTAssertNil(result.error)
+        XCTAssertNil(result.pcmError)
+        XCTAssertEqual(result.assets.map(\.source), [.microphone, .system])
+        for asset in result.assets {
+            let amplitude: Float = asset.source == .microphone ? 0.25 : -0.25
+            let expected = Array(repeating: amplitude, count: 1_600) + Array(repeating: amplitude * 2, count: 1_600)
+            let stream = concatenate(chunks.all, source: asset.source)
+            XCTAssertEqual(stream.count, expected.count)
+            let file = try AVAudioFile(forReading: folder.appendingPathComponent(asset.relativePath))
+            XCTAssertEqual(file.length, 3_200)
+            guard file.length == 3_200, stream.count == 3_200 else { continue }
+            let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 3_200))
+            try file.read(into: pcm)
+            let original = Array(UnsafeBufferPointer(start: pcm.floatChannelData![0], count: 3_200))
+            XCTAssertTrue(original == expected)
+            XCTAssertTrue(stream == expected)
+        }
     }
 
     @MainActor

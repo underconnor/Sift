@@ -12,6 +12,7 @@ final class LocalAccuracyBenchmarkTests: XCTestCase {
             let path: String
             let sha256: String
             let language: String
+            let referenceTerms: String?
         }
         let items: [Item]
     }
@@ -66,7 +67,8 @@ final class LocalAccuracyBenchmarkTests: XCTestCase {
         let start = clock.systemUptime
         try await engine.prepare(modelID: model)
         let autoLanguage = live && env["SIFT_ACCURACY_LIVE_LANGUAGE"] == "auto"
-        var run = Run(mode: live ? (autoLanguage ? "live-auto" : "live") : "file", model: model, manifestSHA256: digest(rawManifest), prepareSeconds: clock.systemUptime - start)
+        let fileMode = manifest.items.contains { $0.referenceTerms != nil } ? "file-reference" : "file"
+        var run = Run(mode: live ? (autoLanguage ? "live-auto" : "live") : fileMode, model: model, manifestSHA256: digest(rawManifest), prepareSeconds: clock.systemUptime - start)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         XCTAssertFalse(manifest.items.isEmpty)
@@ -85,7 +87,8 @@ final class LocalAccuracyBenchmarkTests: XCTestCase {
                     result = Result(key: item.key, segments: observed.final, elapsed: clock.systemUptime - begin,
                                     error: nil, beforeStop: observed.visible, firstVisibleAudioOffset: observed.firstVisible)
                 } else {
-                    let segments = try await engine.transcribeFile(audioURL: file, modelID: model, language: item.language)
+                    let segments = try await engine.transcribeFile(audioURL: file, modelID: model, language: item.language,
+                                                                   context: item.referenceTerms ?? "")
                     result = Result(key: item.key, segments: Self.rows(segments), elapsed: clock.systemUptime - begin, error: nil)
                 }
             } catch {

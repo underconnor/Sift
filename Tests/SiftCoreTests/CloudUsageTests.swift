@@ -11,7 +11,7 @@ final class CloudUsageTests: XCTestCase {
         let ids = await withTaskGroup(of: UUID?.self, returning: [UUID].self) { group in
             for _ in 0..<12 {
                 group.addTask {
-                    try? ledger.reserve(recordingID: UUID(), preset: preset, modelID: preset.modelID, estimatedUSD: 0.003, budgetUSD: 0.006, audioSeconds: 40)
+                    try? ledger.reserve(recordingID: UUID(), preset: preset, modelID: preset.modelID, estimatedUSD: 0.003, callLimit: 2, audioSeconds: 40)
                 }
             }
             var ids: [UUID] = []
@@ -25,6 +25,16 @@ final class CloudUsageTests: XCTestCase {
         XCTAssertEqual(snapshot.estimatedUSD, 0.005, accuracy: 0.00000001)
         XCTAssertEqual(snapshot.uncertainUSD, 0.003, accuracy: 0.00000001)
         XCTAssertEqual(snapshot.entries.first(where: { $0.id == ids[1] })?.audioSeconds, 27)
+    }
+
+    func testLegacyBlockingBudgetMigratesToBlockedAndCanBeExplicitlyCleared() throws {
+        let decoder = JSONDecoder()
+        var limited = try decoder.decode(CloudPreferences.self, from: Data(#"{"stopAtBudget":true,"monthlyBudgetUSD":25}"#.utf8))
+        XCTAssertEqual(limited.monthlyCallLimit, 0)
+        limited.monthlyCallLimit = nil
+        XCTAssertNil(try decoder.decode(CloudPreferences.self, from: JSONEncoder().encode(limited)).monthlyCallLimit)
+        let warnings = try decoder.decode(CloudPreferences.self, from: Data(#"{"stopAtBudget":false,"monthlyBudgetUSD":25}"#.utf8))
+        XCTAssertNil(warnings.monthlyCallLimit)
     }
 
     func testPresetCapabilitiesAndQuotedRates() throws {
@@ -46,7 +56,7 @@ final class CloudUsageTests: XCTestCase {
         let before = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-01-31T23:59:59Z"))
         let after = before.addingTimeInterval(2)
         let preset = try XCTUnwrap(CloudCatalog.preset(id: "gpt-transcribe"))
-        let id = try ledger.reserve(recordingID: UUID(), preset: preset, modelID: preset.modelID, estimatedUSD: 0.01, budgetUSD: 0.01, at: before)
+        let id = try ledger.reserve(recordingID: UUID(), preset: preset, modelID: preset.modelID, estimatedUSD: 0.01, callLimit: 1, at: before)
         XCTAssertEqual(try ledger.snapshot(at: before).uncertainUSD, 0.01, accuracy: 0.000001)
         XCTAssertTrue(try ledger.snapshot(at: after).entries.isEmpty)
         try ledger.settle(id: id, status: .reported, estimatedUSD: 0.009, reservedAt: before)
@@ -54,15 +64,17 @@ final class CloudUsageTests: XCTestCase {
         XCTAssertEqual(try ledger.snapshot(at: before).estimatedUSD, 0.009, accuracy: 0.000001)
     }
 
-    func testInvalidRatesAndBudgetsAreRejected() throws {
+    func testInvalidRatesAndCallLimitsAreRejected() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let ledger = CloudUsageLedger(rootURL: root)
         let preset = try XCTUnwrap(CloudCatalog.preset(id: "gpt-transcribe"))
         for invalid in [-1.0, Double.nan, Double.infinity] {
-            XCTAssertThrowsError(try ledger.reserve(recordingID: UUID(), preset: preset, modelID: preset.modelID, estimatedUSD: invalid, budgetUSD: nil))
+            XCTAssertThrowsError(try ledger.reserve(recordingID: UUID(), preset: preset, modelID: preset.modelID, estimatedUSD: invalid, callLimit: nil))
+        }
+        for invalid in [-1, 1_000_001] {
             var preferences = CloudPreferences()
-            preferences.monthlyBudgetUSD = invalid
+            preferences.monthlyCallLimit = invalid
             XCTAssertFalse(preferences.isValid)
         }
         XCTAssertTrue(try ledger.snapshot().entries.isEmpty)

@@ -19,22 +19,27 @@ public enum CloudTaskKind: String, Codable, Hashable, Sendable { case transcript
 public struct CloudPreferences: Codable, Hashable, Sendable {
     public var transcriptionPresetID = "gpt-transcribe"
     public var summaryPresetID = "gpt-6-luna"
-    public var monthlyBudgetUSD: Double?
-    public var warningsEnabled = true
-    public var stopAtBudget = false
+    /// A nil cap allows any number of inference attempts in the current UTC month.
+    public var monthlyCallLimit: Int?
+    private enum LegacyKeys: String, CodingKey { case monthlyBudgetUSD, stopAtBudget }
     public init() {}
     public var isValid: Bool {
         CloudCatalog.preset(id: transcriptionPresetID)?.kind == .transcription &&
         CloudCatalog.preset(id: summaryPresetID)?.kind == .summary &&
-        (monthlyBudgetUSD.map { $0.isFinite && (0...1_000_000).contains($0) } ?? true)
+        (monthlyCallLimit.map { (0...1_000_000).contains($0) } ?? true)
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         transcriptionPresetID = try c.decodeIfPresent(String.self, forKey: .transcriptionPresetID) ?? transcriptionPresetID
         summaryPresetID = try c.decodeIfPresent(String.self, forKey: .summaryPresetID) ?? summaryPresetID
-        monthlyBudgetUSD = try c.decodeIfPresent(Double.self, forKey: .monthlyBudgetUSD)
-        warningsEnabled = try c.decodeIfPresent(Bool.self, forKey: .warningsEnabled) ?? warningsEnabled
-        stopAtBudget = try c.decodeIfPresent(Bool.self, forKey: .stopAtBudget) ?? stopAtBudget
+        monthlyCallLimit = try c.decodeIfPresent(Int.self, forKey: .monthlyCallLimit)
+        // A previously enforced spending cap cannot safely be converted into calls.
+        // Keep uploads off until the user explicitly chooses a new cap.
+        let old = try decoder.container(keyedBy: LegacyKeys.self)
+        if !c.contains(.monthlyCallLimit), try old.decodeIfPresent(Bool.self, forKey: .stopAtBudget) == true,
+           try old.decodeIfPresent(Double.self, forKey: .monthlyBudgetUSD) != nil {
+            monthlyCallLimit = 0
+        }
     }
 }
 

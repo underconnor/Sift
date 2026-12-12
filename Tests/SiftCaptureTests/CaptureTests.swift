@@ -175,6 +175,40 @@ final class CaptureTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testControllerStopsWhilePausedWithFrozenElapsedAndStartsANewSession() async throws {
+        let folder = try temporaryDirectory()
+        let controller = CaptureController()
+        let io = CaptureAudioIO(directory: folder, source: .microphone, onLevel: { _ in }, onFailure: { XCTFail($0) })
+        let origin = try controller.arm(io)
+        io.acceptMicrophone(try tone(amplitude: 0.3, frames: 1),
+                            time: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: origin)))
+        try await Task.sleep(for: .milliseconds(15))
+        controller.pause()
+        controller.pause()
+        let frozen = controller.elapsed
+        XCTAssertTrue(controller.isRecording)
+        XCTAssertTrue(controller.isPaused)
+        XCTAssertEqual(controller.level, 0)
+        try await Task.sleep(for: .milliseconds(25))
+        let assets = try await controller.stop()
+        XCTAssertFalse(controller.isRecording)
+        XCTAssertFalse(controller.isPaused)
+        XCTAssertEqual(controller.elapsed, frozen, accuracy: 0.000_001)
+        XCTAssertEqual(try XCTUnwrap(assets.first).duration, frozen, accuracy: 1.0 / 16_000)
+        let second = CaptureAudioIO(directory: folder, source: .microphone, onLevel: { _ in }, onFailure: { XCTFail($0) })
+        _ = try controller.arm(second)
+        controller.pause()
+        controller.resume()
+        controller.resume()
+        XCTAssertFalse(controller.isPaused)
+        second.acceptMicrophone(try tone(amplitude: 0.5, frames: 1),
+                                time: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: CaptureAudioIO.hostTime)))
+        second.queue.sync {}
+        let next = try await controller.stop()
+        XCTAssertNotEqual(try XCTUnwrap(next.first).relativePath, assets.first?.relativePath)
+    }
+
     func testTwoTracksOfDifferentSampleRatesMixWithBothOffsetsAndRetainOriginals() async throws {
         let directory = try temporaryDirectory()
         let mic = AlignedTrack(directory: directory, source: .microphone)
@@ -254,6 +288,90 @@ final class CaptureTests: XCTestCase {
             XCTAssertEqual(segments.map(\.text), ["first final", "second final"])
             XCTAssertEqual(segments[1].start, 50.2, accuracy: 0.001)
         }
+    }
+
+    func testPauseFinishesAppleSpeechWindowAndResumesAtActiveTime() async throws {
+        let io = CaptureAudioIO(directory: try temporaryDirectory(), source: .system, onLevel: { _ in }, onFailure: { XCTFail($0) })
+        let audio = try tone(amplitude: 0.2)
+        var windows: [SpeechWindowDouble] = []
+        io.installCaptions(LocalCaptions(queue: io.queue, makeWindow: { callback in
+            let window = SpeechWindowDouble(callback: callback)
+            windows.append(window)
+            return window
+        }, update: { _ in }, warn: { XCTFail($0) }))
+        let origin = try io.arm()
+        io.queue.sync { io.acceptTap(audio, host: origin) }
+        io.setPaused(true, at: origin + 0.10)
+        io.queue.sync {
+            XCTAssertTrue(windows.first?.ended == true)
+            io.acceptTap(audio, host: origin + 0.2)
+            windows.first?.emit("before", final: true)
+        }
+        io.setPaused(false, at: origin + 0.60)
+        io.queue.sync {
+            io.acceptTap(audio, host: origin + 0.3)
+            io.acceptTap(audio, host: origin + 0.60)
+            XCTAssertEqual(windows.map(\.frames), [1_600, 1_600])
+            windows.first?.emit("late callback", final: true)
+            windows.last?.emit("after", final: true)
+        }
+        let result = await io.seal(at: origin + 0.70)
+        XCTAssertEqual(result.segments.map(\.text), ["before", "after"])
+        XCTAssertEqual(try XCTUnwrap(result.segments.last).start, 0.10, accuracy: 0.000_01)
+    }
+
+    func testDelayedBeforePauseAudioClosesAfterSpeechQueueDrainsWithoutLightingMeter() async throws {
+        var levels = [Float]()
+        let io = CaptureAudioIO(directory: try temporaryDirectory(), source: .system,
+                                onLevel: { levels.append($0) }, onFailure: { XCTFail($0) })
+        var windows = [SpeechWindowDouble]()
+        io.installCaptions(LocalCaptions(queue: io.queue, makeWindow: { callback in
+            let window = SpeechWindowDouble(callback: callback)
+            windows.append(window)
+            return window
+        }, update: { _ in }, warn: { XCTFail($0) }))
+        let origin = try io.arm()
+        let audio = try tone(amplitude: 0.5)
+        io.queue.sync { io.acceptTap(audio, host: origin) }
+        io.setPaused(true, at: origin + 0.3)
+        io.queue.sync {
+            io.acceptTap(audio, host: origin + 0.1)
+            io.acceptTap(audio, host: origin + 0.2)
+            windows.first?.emit("before", final: true)
+        }
+        io.queue.sync {
+            XCTAssertEqual(windows.map(\.frames), [1600, 3200])
+            XCTAssertTrue(windows.last?.ended == true)
+            XCTAssertTrue(levels.isEmpty)
+            windows.last?.emit("trailing", final: true)
+        }
+        let result = await io.seal(at: origin + 0.6)
+        XCTAssertEqual(result.segments.map(\.text), ["before", "trailing"])
+    }
+
+    func testResumedInputKeepsItsSubmillisecondOffsetAndToleratesLaterDeviceJitter() async throws {
+        let io = CaptureAudioIO(directory: try temporaryDirectory(), source: .system, onLevel: { _ in }, onFailure: { XCTFail($0) })
+        let audio = try tone(amplitude: 0.5)
+        for frame in 0..<1_600 { audio.floatChannelData![0][frame] = 0.5 }
+        let origin = try io.arm()
+        io.queue.sync { io.acceptTap(audio, host: origin) }
+        io.setPaused(true, at: origin + 0.10)
+        io.setPaused(false, at: origin + 0.40)
+        // The input resumes four frames later than the shared clock.
+        io.queue.sync { io.acceptTap(audio, host: origin + 0.40025) }
+        // Four frames of ordinary timestamp jitter inside the period must not discard samples.
+        io.queue.sync { io.acceptTap(audio, host: origin + 0.50) }
+        let result = await io.seal(at: origin + 0.60025)
+        let asset = try XCTUnwrap(result.assets.first)
+        let file = try AVAudioFile(forReading: io.directory.appendingPathComponent(asset.relativePath))
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4_804))
+        try file.read(into: pcm)
+        XCTAssertEqual(file.length, 4_804)
+        guard pcm.frameLength == 4_804 else { return }
+        XCTAssertEqual(pcm.floatChannelData![0][1_600], 0)
+        XCTAssertEqual(pcm.floatChannelData![0][1_603], 0)
+        XCTAssertEqual(pcm.floatChannelData![0][1_604], 0.5)
+        XCTAssertEqual(pcm.floatChannelData![0][4_803], 0.5)
     }
 
     func testMissingSpeechFinalHasBoundedStopAndKeepsLastPartialMarkedProvisional() async throws {

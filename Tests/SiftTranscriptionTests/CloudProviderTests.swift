@@ -75,11 +75,25 @@ final class CloudProviderTests: XCTestCase {
         XCTAssertEqual(entry.status, .reported)
     }
 
-    func testDualPassBudgetIncludesDistinctRequestsAndBlocksRetryBeforeTransmission() async throws {
+    func testZeroCallLimitBlocksEvenTheFirstSummaryWithoutSending() async throws {
+        let ledger = CloudUsageLedger(rootURL: try library())
+        let preferences = try JSONDecoder().decode(CloudPreferences.self, from: Data(#"{"monthlyCallLimit":0}"#.utf8))
+        let service = CloudInferenceService(ledger: ledger, preferences: preferences, chunkSeconds: 60) { _ in
+            XCTFail("Limit zero must not reach transport")
+            throw CancellationError()
+        }
+        do {
+            _ = try await service.summarize(recordingID: UUID(), presetID: "gpt-6-luna",
+                segments: [.init(start: 0, end: 1, text: "Test")], apiKey: "demo")
+            XCTFail("Request should be blocked")
+        } catch { XCTAssertTrue(error is CloudUsageError) }
+        XCTAssertTrue(try ledger.snapshot().entries.isEmpty)
+    }
+
+    func testDualPassLimitIncludesDistinctRequestsAndBlocksRetryBeforeTransmission() async throws {
         let root = try library(), ledger = CloudUsageLedger(rootURL: root)
         var preferences = CloudPreferences()
-        preferences.monthlyBudgetUSD = 0.00018
-        preferences.stopAtBudget = true
+        preferences.monthlyCallLimit = 2
         let service = CloudInferenceService(ledger: ledger, preferences: preferences, chunkSeconds: 1) { request in
             let count = try ledger.snapshot().entries.count
             if count == 1 {
@@ -92,7 +106,7 @@ final class CloudProviderTests: XCTestCase {
                                                   presetID: "sift-dual-pass", language: "ko", apiKey: "demo")
         XCTAssertTrue(result.isPartial)
         XCTAssertEqual(result.segments.first?.text, "original")
-        XCTAssertTrue(result.warnings.contains { $0.contains("예산") })
+        XCTAssertTrue(result.warnings.contains { $0.contains("호출 한도") })
         let entries = try ledger.snapshot().entries
         XCTAssertEqual(Set(entries.map(\.modelID)), ["gpt-4o-transcribe-diarize", "gpt-transcribe"])
         XCTAssertEqual(entries.filter { $0.status == .uncertain }.count, 1)
@@ -149,7 +163,7 @@ final class CloudProviderTests: XCTestCase {
     func testCorruptLedgerPreventsUploadAndIsNotReplaced() async throws {
         let root = try library(), ledger = CloudUsageLedger(rootURL: root)
         let preset = try XCTUnwrap(CloudCatalog.preset(id: "gpt-transcribe"))
-        _ = try ledger.reserve(recordingID: UUID(), preset: preset, modelID: preset.modelID, estimatedUSD: 0.01, budgetUSD: nil)
+        _ = try ledger.reserve(recordingID: UUID(), preset: preset, modelID: preset.modelID, estimatedUSD: 0.01, callLimit: nil)
         let dir = root.appendingPathComponent("CloudUsage")
         let ledgerFile = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).first)
         let corruption = Data("broken".utf8)

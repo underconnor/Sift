@@ -4,16 +4,17 @@ import SiftCore
 enum SettingsPage: String, CaseIterable {
     static let defaultsKey = "sift.settings.page"
     case general = "일반", recording = "녹음", models = "전사 모델", speakers = "화자 구분"
-    case summary = "요약", connections = "외부 연결", mcp = "MCP", search = "검색", storage = "저장 공간"
+    case summary = "요약", connections = "외부 연결", mcp = "MCP", search = "검색", storage = "저장 공간", about = "정보"
 
     func title(in language: InterfaceLanguage) -> String {
         switch self {
+        case .about: language.text("Sift 정보", "About Sift")
         case .general: language.text("일반", "General")
         case .recording: language.text("녹음", "Recording")
         case .models: language.text("전사 모델", "Transcription models")
         case .speakers: language.text("화자 구분", "Speakers")
         case .summary: language.text("요약", "Summaries")
-        case .connections: language.text("API 연결 및 요금", "API & usage")
+        case .connections: language.text("API 연결 및 사용량", "API & usage")
         case .mcp: "MCP"
         case .search: language.text("검색 인덱스", "Search index")
         case .storage: language.text("저장 공간", "Storage")
@@ -22,6 +23,7 @@ enum SettingsPage: String, CaseIterable {
 
     var symbol: String {
         switch self {
+        case .about: "info.circle"
         case .general: "gearshape"
         case .recording: "mic"
         case .models: "waveform"
@@ -75,6 +77,7 @@ struct SettingsView: View {
                             }
                         }
                         switch page {
+                        case .about: AboutSiftView()
                         case .general: general
                         case .recording: recording
                         case .models: SettingsTranscriptionModels()
@@ -99,8 +102,8 @@ struct SettingsView: View {
             Button(language.text("취소", "Cancel"), role: .cancel) {}
             Button(language.text("백업하고 복구", "Back Up and Reset"), role: .destructive) { model.recoverMalformedSettings() }
         } message: {
-            Text(language.text("라이브러리에 손상된 설정 파일의 사본을 보관합니다. 설정을 초기화하고 월 예산을 0달러로 제한하며, MCP와 원본 오디오 접근을 끕니다. 녹음과 문서는 유지됩니다.",
-                               "Sift will keep a copy of the damaged file in your library and reset preferences. The monthly spending limit will be $0. MCP and original audio access will be off. Your recordings and documents will be kept."))
+            Text(language.text("라이브러리에 손상된 설정 파일의 사본을 보관합니다. 설정을 초기화하고 월 API 한도를 0회로 설정하며, MCP와 원본 오디오 접근을 끕니다. 녹음과 문서는 유지됩니다.",
+                               "Sift will keep a copy of the damaged file in your library and reset preferences. The monthly API call limit will be zero. MCP and original audio access will be off. Your recordings and documents will be kept."))
         }
         .onAppear { model.activateLocalModels() }
         .modifier(KeyboardFocusScope())

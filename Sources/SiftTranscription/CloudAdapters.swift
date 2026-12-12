@@ -43,13 +43,16 @@ extension TranscriptionService {
         return rows
     }
 
+    static var summarySchema: [String: Any] {
+        ["type": "object", "properties": ["summary": ["type": "string"], "title": ["type": "string"]],
+         "required": ["summary", "title"], "additionalProperties": false]
+    }
+
     static func anthropicPayload(modelID: String, instructions: String, input: String) throws -> Data {
         try JSONSerialization.data(withJSONObject: [
             "model": modelID, "system": instructions, "max_tokens": 4096,
             "messages": [["role": "user", "content": input]],
-            "output_config": ["format": ["type": "json_schema", "schema": [
-                "type": "object", "properties": ["summary": ["type": "string"], "title": ["type": "string"]],
-                "required": ["summary", "title"], "additionalProperties": false]]]
+            "output_config": ["format": ["type": "json_schema", "schema": summarySchema]]
         ])
     }
 
@@ -60,7 +63,7 @@ extension TranscriptionService {
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
-        let data = try await response(to: request, modelID: modelID)
+        let data = try await response(to: request, modelID: modelID, summaryProvider: .anthropic)
         struct Block: Decodable { let type: String; let text: String? }
         struct Reply: Decodable { let type, role, stop_reason: String; let content: [Block] }
         guard let result = try? JSONDecoder().decode(Reply.self, from: data),

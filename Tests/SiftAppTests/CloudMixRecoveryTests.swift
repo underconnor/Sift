@@ -5,6 +5,40 @@ import XCTest
 
 @MainActor
 final class CloudMixRecoveryTests: XCTestCase {
+    func testPlaybackEntryPointsIgnoreOtherRecordingsDuringCaptureAndPreparation() async throws {
+        let audio = AudioAsset(relativePath: "intentionally-missing.caf", source: .microphone, duration: 4)
+        let document = RecordingDocument(title: "Earlier", audioFiles: [audio])
+        let (model, _) = try workspace(for: document, apiKeyLoader: { nil })
+        for stage in ["preparing", "recording", "stopping"] {
+            model.errorMessage = nil
+            model.startingRecording = stage == "preparing"
+            model.recordingID = stage == "recording" ? UUID() : nil
+            model.stoppingRecording = stage == "stopping"
+            model.seek(1)
+            model.play(document: document, at: 2)
+            model.selectAudio(audio, document: document)
+            XCTAssertNil(model.errorMessage, "Should not even open audio when " + stage)
+            XCTAssertNil(model.playbackAssetID)
+        }
+        model.stoppingRecording = false
+        model.selectAudio(audio, document: document)
+        XCTAssertNotNil(model.errorMessage)
+    }
+
+    func testConsentCallCountUsesLongestOriginalAndSelectedModel() async throws {
+        let audio = AudioAsset(relativePath: "system.caf", source: .system, duration: 481)
+        let document = RecordingDocument(title: "Example", duration: 240, audioFiles: [audio])
+        let (model, _) = try workspace(for: document, apiKeyLoader: { XCTFail("No key needed"); return nil })
+        model.requestCloud(.transcribe)
+        defer { model.dismissCloudConsent() }
+        model.pendingCloudPresetID = "gpt-transcribe"
+        XCTAssertEqual(model.pendingCloudCalls, 3)
+        model.pendingCloudPresetID = "sift-dual-pass"
+        XCTAssertEqual(model.pendingCloudCalls, 6)
+        model.pendingCloudPresetID = "gpt-6-luna"
+        XCTAssertEqual(model.pendingCloudCalls, 1)
+    }
+
     func testUnmixedCloudEstimateAndRetryUseBothOriginalTracks() async throws {
         let mic = AudioAsset(relativePath: "microphone.caf", source: .microphone, duration: 0.25)
         let system = AudioAsset(relativePath: "system.caf", source: .system, duration: 0.75)
@@ -23,9 +57,7 @@ final class CloudMixRecoveryTests: XCTestCase {
         model.requestCloud(.transcribe)
         defer { model.dismissCloudConsent() }
         XCTAssertTrue(model.showCloudConsent)
-        let preset = try XCTUnwrap(model.pendingCloudPreset)
-        XCTAssertGreaterThan(preset.minuteRate, 0)
-        XCTAssertEqual(model.pendingCloudEstimate, system.duration / 60 * preset.minuteRate, accuracy: 1e-12)
+        XCTAssertEqual(model.pendingCloudCalls, 1)
         let prepared = await model.prepareLocalMix(id: document.id)
         XCTAssertTrue(prepared)
         let assets = try store.load(id: document.id).audioFiles

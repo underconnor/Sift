@@ -20,9 +20,10 @@ extension AVAudioPCMBuffer {
     var durationSeconds: Double { Double(frameLength) / format.sampleRate }
 
     /// A tap owns its storage only for the callback. Copy each plane with its actual frame stride.
-    func copied(from firstFrame: Int = 0) throws -> AVAudioPCMBuffer {
-        let count = Int(frameLength) - firstFrame
-        guard firstFrame >= 0, count > 0,
+    func copied(from firstFrame: Int = 0, to endFrame: Int? = nil) throws -> AVAudioPCMBuffer {
+        let end = endFrame ?? Int(frameLength)
+        let count = end - firstFrame
+        guard firstFrame >= 0, end <= Int(frameLength), count > 0,
               let result = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else {
             throw CaptureFailure("Could not allocate an audio buffer.")
         }
@@ -62,7 +63,7 @@ final class AlignedTrack {
                                 channels: Int(format.channelCount))
     }
 
-    func append(_ buffer: AVAudioPCMBuffer, at seconds: Double) throws {
+    func append(_ buffer: AVAudioPCMBuffer, at seconds: Double, alignExactly: Bool = false) throws {
         guard !closed, buffer.frameLength > 0 else { return }
         let rate = buffer.format.sampleRate
         guard seconds.isFinite, rate.isFinite, rate > 0, abs(seconds * rate) < Double(Int64.max / 2) else {
@@ -91,9 +92,9 @@ final class AlignedTrack {
                  file.processingFormat.sampleRate == rate && file.processingFormat.channelCount == buffer.format.channelCount) else {
             throw CaptureFailure("An input changed its PCM format during capture. Its earlier audio was retained.")
         }
-        // Disregard sub-millisecond host-clock rounding after the first packet.
+        // Tolerate device clock jitter only between packets in the same active period.
         var difference = Int64((seconds * rate).rounded()) - framesWritten
-        if framesWritten > 0, abs(difference) < Int64(rate / 1_000) { difference = 0 }
+        if !alignExactly, framesWritten > 0, abs(difference) < Int64(rate / 1_000) { difference = 0 }
         if difference > 0 {
             try writeSilence(frames: difference, to: file)
             difference = 0

@@ -58,6 +58,7 @@ final class TranscriptDocumentLayout {
     struct Passage {
         let start: Int
         let bodyStart: Int
+        let timestamp: NSRange?
         let paragraph: TranscriptParagraph
         let segments: [(range: NSRange, segment: TranscriptSegment)]
     }
@@ -88,8 +89,13 @@ final class TranscriptDocumentLayout {
             if let name, name != previousName || speakerID != previousID { labels.append(name) }
             previousID = speakerID
             previousName = name
-            if content.showsTimeline { labels.append(durationLabel(paragraph.start)) }
+            let timestamp = content.showsTimeline ? durationLabel(paragraph.start) : nil
+            if let timestamp { labels.append(timestamp) }
             result.append(NSAttributedString(string: labels.joined(separator: "  ·  "), attributes: heading))
+            let timestampRange = timestamp.map {
+                let length = ($0 as NSString).length
+                return NSRange(location: result.length - length, length: length)
+            }
             var badges: [String] = []
             if paragraph.segments.contains(where: { $0.origin == .edited }) {
                 badges.append(content.language.text("수정됨", "Edited"))
@@ -119,7 +125,8 @@ final class TranscriptDocumentLayout {
                 segmentRanges[segment.id] = range
                 if let parentID = segment.parentSegmentID { segmentRanges[parentID] = range }
             }
-            passages.append(Passage(start: start, bodyStart: offset, paragraph: paragraph, segments: runs))
+            passages.append(Passage(start: start, bodyStart: offset, timestamp: timestampRange,
+                                    paragraph: paragraph, segments: runs))
         }
         if !content.query.isEmpty {
             let string = result.string as NSString
@@ -245,7 +252,11 @@ final class TranscriptDocumentTextView: PassageTextView {
         return size
     }
 
-    override func seekTime(at index: Int) -> Double? { documentLayout?.segment(at: index)?.start }
+    override func seekTime(at index: Int) -> Double? {
+        if let passage = documentLayout?.passage(at: index), let timestamp = passage.timestamp,
+           NSLocationInRange(index, timestamp) { return passage.paragraph.start }
+        return documentLayout?.segment(at: index)?.start
+    }
 
     override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         // Plain NSTextView copy on older AppKit uses the legacy string pasteboard type.

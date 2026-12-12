@@ -13,12 +13,12 @@ struct SettingsCloud: View {
             HStack(spacing: 18) {
                 SettingsTab(title: language.text("API 키", "API keys"), selected: section == .keys) { section = .keys }
                 SettingsTab(title: language.text("기본 모델", "Default models"), selected: section == .models) { section = .models }
-                SettingsTab(title: language.text("예산과 사용량", "Budget & usage"), selected: section == .usage) { section = .usage }
+                SettingsTab(title: language.text("호출 한도", "Call limit"), selected: section == .usage) { section = .usage }
             }
             switch section {
             case .keys: ProviderKeys()
             case .models: CloudModelDefaults()
-            case .usage: SettingsCloudBudget()
+            case .usage: SettingsCloudUsage()
             }
         }
     }
@@ -147,20 +147,14 @@ private struct CloudModelDefaults: View {
 
 extension CloudPreset {
     func settingsDetail(in language: InterfaceLanguage) -> String {
-        let usd: (Double) -> String = { $0.formatted(.currency(code: "USD").precision(.fractionLength(2...5)).locale(language.locale)) }
         var details = [String]()
         if kind == .summary {
-            details.append(language.text("100만 토큰당 입력 \(usd(inputRate)) · 출력 \(usd(outputRate))",
-                                         "\(usd(inputRate)) input · \(usd(outputRate)) output per million tokens"))
+            details.append(language.text("요약 및 제목 생성", "Summary and title"))
         } else {
-            details.append(language.text("분당 \(usd(minuteRate))", "\(usd(minuteRate))/min"))
             if supportsSpeakers { details.append(language.text("화자 구분", "Speaker labels")) }
             if supportsTimestamps { details.append(language.text("타임스탬프", "Timestamps")) }
             if supportsReferences { details.append(language.text("자료 용어 참고", "Reference terms")) }
             if id == "sift-dual-pass" { details.append(language.text("오디오 두 번 전송", "Uploads audio twice")) }
-            if provider == .deepgram {
-                details.append(language.text("모델 개선 참여 여부에 따라 요금이 달라질 수 있음", "Rate varies with model improvement opt-in"))
-            }
         }
         if let deprecationDate { details.append(language.text("\(deprecationDate) 지원 종료 예정", "Retires \(deprecationDate)")) }
         return details.joined(separator: " · ")

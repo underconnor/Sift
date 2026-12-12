@@ -7,6 +7,7 @@ import Speech
 @MainActor
 public final class CaptureController: ObservableObject {
     @Published public private(set) var isRecording = false
+    @Published public private(set) var isPaused = false
     @Published public private(set) var elapsed: Double = 0
     @Published public private(set) var level: Float = 0
     @Published public private(set) var segments: [TranscriptSegment] = []
@@ -32,7 +33,6 @@ public final class CaptureController: ObservableObject {
     private var stream: SCStream?
     private var streamStarted = false
     private var timer: Timer?
-    private var epoch: Double?
     private let microphoneAuthorization: MicrophoneAuthorization
 
     private let makeSystemTap: () -> SystemAudioTap
@@ -95,7 +95,7 @@ public final class CaptureController: ObservableObject {
                                                     attributes: [.posixPermissions: 0o700])
             let pipeline = CaptureAudioIO(directory: directory, source: source, onLevel: { [weak self] value in
                 DispatchQueue.main.async {
-                    guard let self, self.generation == token, self.isRecording else { return }
+                    guard let self, self.generation == token, self.isRecording, !self.isPaused else { return }
                     self.level = value
                 }
             }, onFailure: { [weak self] message in
@@ -162,18 +162,33 @@ public final class CaptureController: ObservableObject {
         skipsMix = false
         io = pipeline
         usesSystemTap = pipeline.source == .system || pipeline.source == .mixed
-        epoch = startTime
+        elapsed = 0
+        isPaused = false
         isRecording = true
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.isRecording, self.generation == token else { return }
-                self.elapsed = max(0, CaptureAudioIO.hostTime - startTime)
+                guard let self, self.isRecording, !self.isPaused, self.generation == token, let io = self.io else { return }
+                self.elapsed = io.elapsed(at: CaptureAudioIO.hostTime)
             }
         }
         timer.tolerance = 0.05
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         return startTime
+    }
+
+    /// Keep input devices attached while excluding paused audio from originals and live recognition.
+    public func pause() {
+        guard isRecording, !isPaused, let io else { return }
+        elapsed = io.setPaused(true, at: CaptureAudioIO.hostTime)
+        isPaused = true
+        level = 0
+    }
+
+    public func resume() {
+        guard isRecording, isPaused, let io else { return }
+        io.setPaused(false, at: CaptureAudioIO.hostTime)
+        isPaused = false
     }
 
     /// Fast stop returns the closed originals, skipping unread preview frames and AAC export.
@@ -188,7 +203,6 @@ public final class CaptureController: ObservableObject {
                 mixing.cancel()
                 self.mixing = nil
                 io = nil
-                epoch = nil
                 finishing = nil
                 return retainedAssets
             }
@@ -209,18 +223,18 @@ public final class CaptureController: ObservableObject {
             return retainedAssets
         }
         let cutoff = CaptureAudioIO.hostTime
-        if let epoch { elapsed = max(0, cutoff - epoch) }
+        io.setCutoff(cutoff)
+        elapsed = io.elapsed(at: cutoff)
         timer?.invalidate()
         timer = nil
         isRecording = false
+        isPaused = false
         level = 0
-        io.setCutoff(cutoff)
         let task = Task { @MainActor in
             defer {
                 if self.io === io {
                     self.mixing = nil
                     self.io = nil
-                    self.epoch = nil
                     self.finishing = nil
                 }
             }

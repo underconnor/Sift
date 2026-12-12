@@ -25,6 +25,9 @@ struct SiftApp: App {
         .defaultSize(width: 1380, height: 880)
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button(language.text("Sift 정보", "About Sift")) { openWindow(id: "about-sift") }
+            }
             CommandGroup(replacing: .newItem) {
                 Button(language.text("새 녹음", "New Recording")) {
                     openWindow(value: WorkspaceWindow.library)
@@ -50,6 +53,12 @@ struct SiftApp: App {
                     .disabled(workspace.transcriptEditorID != nil || workspace.selectedDocument == nil)
             }
         }
+        Window(language.text("Sift 정보", "About Sift"), id: "about-sift") {
+            AboutSiftView().siftInterfaceLanguage(language)
+        }
+        .windowResizability(.contentSize)
+        .windowStyle(.hiddenTitleBar)
+        .defaultPosition(.center)
         Settings {
             SettingsView().environmentObject(workspace).frame(width: 820, height: 620)
                 .siftInterfaceLanguage(workspace.preferences.interfaceLanguage)

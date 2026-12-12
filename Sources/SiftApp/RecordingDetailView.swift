@@ -33,6 +33,7 @@ struct RecordingDetailView: View {
     @FocusState private var textFocus: TextFocus?
     @FocusState private var searchFocused: Bool
 
+    private var canPlayAudio: Bool { model.playbackAllowed && !document.audioFiles.isEmpty }
     private var recording: Bool { model.recordingID == document.id }
     private var busy: Bool { model.busyRecordings.contains(document.id) }
     private var localActionUnavailable: Bool { model.recordingID != nil || busy || model.localBusy || model.pendingCloudSaves[document.id] != nil }
@@ -240,6 +241,15 @@ struct RecordingDetailView: View {
             }
             if model.tab == .transcript, !recording, let paragraph = readerActionParagraph {
                 Menu {
+                    if canPlayAudio {
+                        Button(language.text("선택한 문단으로 이동", "Seek to selected paragraph"), systemImage: "clock") {
+                            model.seek(paragraph.start)
+                        }
+                        Button(language.text("여기부터 재생", "Play from here"), systemImage: "play.fill") {
+                            model.play(document: document, at: paragraph.start)
+                        }
+                        Divider()
+                    }
                     Button(language.text("선택한 문단 수정…", "Edit selected paragraph…"), systemImage: "pencil") { beginEditing(paragraph) }
                     if paragraph.representative.speakerID != nil {
                         Button(language.text("화자 이름 바꾸기…", "Rename speaker…"), systemImage: "person") { beginRenaming(paragraph) }
@@ -366,13 +376,24 @@ struct RecordingDetailView: View {
 
     private var recordingBar: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 14) {
-                Circle().fill(model.recordingNeedsSave ? Color.orange : (model.capture.isRecording ? .red : .secondary)).frame(width: 7, height: 7)
+            HStack(spacing: 10) {
+                Circle().fill(model.recordingNeedsSave || model.capture.isPaused ? Color.orange : (model.capture.isRecording ? .red : .secondary)).frame(width: 7, height: 7)
                 Text(model.recordingStatus).font(.system(size: 14, weight: .semibold))
                 Text(durationLabel(model.capture.elapsed)).monospacedDigit().font(.system(size: 14))
                 Spacer()
-                LevelMeter(level: model.capture.level).frame(width: 72, height: 22).accessibilityLabel(language.text("입력 음량", "Input level"))
+                LevelMeter(level: model.capture.level).frame(minWidth: 16, idealWidth: 64, maxWidth: 72, minHeight: 22, maxHeight: 22).accessibilityLabel(language.text("입력 음량", "Input level"))
                 Button { openWindow(id: "live-captions") } label: { Image(systemName: "captions.bubble").fontWeight(.semibold) }.buttonStyle(ReaderButtonStyle()).help(language.text("작은 실시간 자막 창", "Floating live captions")).accessibilityLabel(language.text("실시간 자막 창 열기", "Open live captions"))
+                if model.capture.isRecording && !model.startingRecording && !model.stoppingRecording {
+                    let paused = model.capture.isPaused
+                    Button {
+                        if model.capture.isPaused { model.capture.resume() }
+                        else { model.capture.pause() }
+                    } label: {
+                        Label(paused ? language.text("이어서 녹음", "Resume") : language.text("일시정지", "Pause"),
+                              systemImage: paused ? "play.fill" : "pause.fill")
+                            .fixedSize()
+                    }.buttonStyle(ReaderButtonStyle(prominent: paused))
+                }
                 Button { Task { await model.stopRecording() } } label: {
                     Label(model.recordingActionTitle, systemImage: model.recordingNeedsSave ? "arrow.clockwise" : "stop.fill")
                 }.buttonStyle(ReaderButtonStyle(destructive: true)).disabled(model.stoppingRecording)
@@ -440,8 +461,8 @@ struct RecordingDetailView: View {
                                     speakerNames: Dictionary(uniqueKeysWithValues: current.compactMap { paragraph in
                                         labels.name(for: paragraph.representative, language: language).map { (paragraph.id, $0) }
                                     }), query: query, showsTimeline: showsTimeline, playingSegmentID: playingSegment?.id,
-                                    seek: document.audioFiles.isEmpty ? nil : { model.seek($0) },
-                                    play: document.audioFiles.isEmpty ? nil : { model.play(document: document, at: $0.start) },
+                                    seek: !canPlayAudio ? nil : { model.seek($0) },
+                                    play: !canPlayAudio ? nil : { model.play(document: document, at: $0.start) },
                                     edit: busy ? nil : beginEditing, rename: busy ? nil : beginRenaming,
                                     inspect: { inspectedEdit = $0 },
                                     focusParagraph: { if focusedReaderParagraphID != $0 { focusedReaderParagraphID = $0 } })
@@ -491,7 +512,7 @@ struct RecordingDetailView: View {
     private func paragraphPassage(_ paragraph: TranscriptParagraph, labels: TranscriptSpeakerLabels, showsSpeaker: Bool) -> some View {
         TranscriptParagraphView(paragraph: paragraph, query: model.transcriptSearch, speakerName: showsSpeaker ? labels.name(for: paragraph.representative, language: language) : nil, showsTimeline: showsTimeline,
                                 isPlaying: playingSegment.map { paragraph.memberIDs.contains($0.id) } ?? false,
-                                canPlay: !recording && !document.audioFiles.isEmpty, canEdit: !busy && !recording,
+                                canPlay: canPlayAudio, canEdit: !busy && !recording,
                                 seek: { model.seek($0) },
                                 play: { model.play(document: document, at: paragraph.start) },
                                 edit: { beginEditing(paragraph) }, rename: { beginRenaming(paragraph) })
@@ -611,8 +632,8 @@ struct RecordingDetailView: View {
             ? { inspectedEdit = segment } : nil
         return TranscriptPassage(segment: segment, query: model.transcriptSearch, speakerName: labels.name(for: segment, language: language), showsTimeline: showsTimeline, isRecording: recording && model.capture.isRecording,
                           isPlaying: playingSegment?.id == segment.id,
-                          canPlay: !recording && !document.audioFiles.isEmpty, canEdit: !busy && !recording, play: {
-            model.play(document: document, at: segment.start)
+                          canPlay: canPlayAudio, canEdit: !busy && !recording, seek: {
+            model.seek(segment.start)
         }, edit: {
             sheetError = nil
             model.transcriptEditorID = document.id
@@ -709,7 +730,7 @@ struct RecordingDetailView: View {
                         speakerNames: Dictionary(uniqueKeysWithValues: paragraphs.compactMap { paragraph in
                             labels.name(for: paragraph.representative, language: language).map { (paragraph.id, $0) }
                         }), query: "", showsTimeline: showsTimeline,
-                        seek: recording || document.audioFiles.isEmpty ? nil : { model.seek($0) })
+                        seek: !canPlayAudio ? nil : { model.seek($0) })
                         .id(document.id)
                 }
             }.documentColumn().padding(.top, 22).padding(.bottom, playerClearance + 22)
@@ -781,8 +802,8 @@ struct RecordingDetailView: View {
             VStack(spacing: 4) {
                 if showsTimeline && !segments.isEmpty {
                     TimelineStrip(segments: segments, duration: limit, progress: player.time) {
-                        model.play(document: document, at: $0)
-                    }.frame(height: 14)
+                        model.seek($0)
+                    }.frame(height: 18)
                 }
                 HStack(spacing: 8) {
                     Text(durationLabel(player.time))
@@ -805,6 +826,7 @@ struct RecordingDetailView: View {
         }
         .fontWeight(.medium)
         .padding(.horizontal, 14).padding(.vertical, 9)
+        .disabled(!canPlayAudio)
         .modifier(PlaybackSurface()).documentColumn().padding(.vertical, 12)
         .onChange(of: player.time, initial: true) { _, time in
             updatePlayingSegment(segments, time: time, playing: player.isPlaying)

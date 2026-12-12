@@ -99,6 +99,7 @@ final class WorkspaceModel: ObservableObject {
         if recordingNeedsSave { return preferences.interfaceLanguage.text("저장 대기", "Waiting to save") }
         if startingRecording && stoppingRecording { return preferences.interfaceLanguage.text("준비 취소 중…", "Cancelling preparation…") }
         if stoppingRecording { return preferences.interfaceLanguage.text("저장 중…", "Saving…") }
+        if capture.isPaused { return preferences.interfaceLanguage.text("일시정지", "Paused") }
         return startingRecording ? preferences.interfaceLanguage.text("입력 준비 중", "Preparing input") : preferences.interfaceLanguage.text("녹음 중", "Recording")
     }
 
@@ -294,7 +295,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func patch(id: UUID, persist: Bool = true, _ mutate: (inout RecordingDocument) -> Void) -> Bool {
+    func patch(id: UUID, persist: Bool = true, _ mutate: (inout RecordingDocument) throws -> Void) -> Bool {
         guard let index = documents.firstIndex(where: { $0.id == id }) else { return false }
         var current = documents[index]
         if persist {
@@ -307,7 +308,7 @@ final class WorkspaceModel: ObservableObject {
                             persisted.segments = current.segments
                             persisted.duration = current.duration
                         }
-                        mutate(&persisted)
+                        try mutate(&persisted)
                     }
                 }
                 lastCheckpoint = Date()
@@ -321,7 +322,10 @@ final class WorkspaceModel: ObservableObject {
                 errorMessage = preferences.interfaceLanguage.text("저장하지 못했습니다: ", "Could not save: ") + error.localizedDescription
                 return false
             }
-        } else { mutate(&current); current.updatedAt = Date() }
+        } else {
+            do { try mutate(&current); current.updatedAt = Date() }
+            catch { errorMessage = error.localizedDescription; return false }
+        }
         documents[index] = current
         scheduleSearchIndexUpdate(id: id)
         return true
@@ -329,6 +333,7 @@ final class WorkspaceModel: ObservableObject {
 
     func startRecording(title: String) async {
         guard transcriptEditorID == nil, !startingRecording, !stoppingRecording, !capture.isRecording, recordingID == nil, let store else { return }
+        stopPlayback()
         startingRecording = true
         let preparation = Task { await prepareRecording(title: title, store: store) }
         recordingPreparation = preparation
@@ -612,14 +617,19 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    var playbackAllowed: Bool {
+        recordingID == nil && !startingRecording && !stoppingRecording && !capture.isRecording
+    }
+
     func selectAudio(_ asset: AudioAsset, document: RecordingDocument) {
-        guard let store else { return }
+        guard playbackAllowed, let store else { return }
         do {
             try playback.load(url: store.audioURL(recordingID: document.id, asset: asset), assetID: asset.id)
         } catch { errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
     }
 
     func play(document: RecordingDocument, at time: Double? = nil) {
+        guard playbackAllowed else { return }
         if playback.assetID == nil || !document.audioFiles.contains(where: { $0.id == playbackAssetID }) {
             guard let asset = document.audioFiles.first(where: { $0.source == .mixed }) ?? document.audioFiles.first else { return }
             selectAudio(asset, document: document)
@@ -628,6 +638,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func seek(_ time: Double) {
+        guard playbackAllowed else { return }
         if playback.assetID == nil, let document = selectedDocument,
            let asset = document.audioFiles.first(where: { $0.source == .mixed }) ?? document.audioFiles.first {
             selectAudio(asset, document: document)

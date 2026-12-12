@@ -99,3 +99,14 @@ The older checklist below records the original preview's evidence. [Current loca
 - [x] Verify the final revision with 313 passing Swift tests, 18 optional skips, package/signature/MCP checks and silent native cross-paragraph selection/copy.
 - [x] Complete final native edit-target/manual-name checks, including cross-revision preservation and exact default-looking names.
 - [x] Install 0.3.2 (8), verify its exact hash and normal library launch, publish `1151d1d`, and confirm [hosted CI](https://github.com/underconnor/Sift/actions/runs/47109503722).
+
+## 0.4.0 release preparation
+
+- [x] Rename from the sidebar and seek via saved timestamps and the timeline.
+- [x] Pause and resume inside the recording document, including stop while paused.
+- [x] Explain reference-assisted decoding and accuracy limits.
+- [x] Add About and bundled licensing information.
+- [x] Reproduce and correct summary HTTP 400 and replace spending controls with a request limit.
+- [x] Run tests, independent review, native checks, build distribution artifacts and document verification.
+
+[Release evidence and limits](docs/release-0.4.0.md) · [Reference-assisted transcription](docs/reference-transcription.md)

@@ -11,7 +11,7 @@ struct LiveCaptionWindow: View {
     private var interrupted: Bool { workspace.captureInterruption != nil && !preparing }
 
     private var heading: String {
-        if preparing { return workspace.recordingStatus }
+        if preparing || capture.isPaused { return workspace.recordingStatus }
         if capture.isRecording { return language.text("실시간 자막", "Live captions") }
         if let id = workspace.lastRecordedID, workspace.isLocalProcessing(id) {
             return language.text("전사 정리 중", "Finishing transcript")
@@ -22,6 +22,7 @@ struct LiveCaptionWindow: View {
     private var emptyState: String {
         if preparing { return workspace.stoppingRecording ? workspace.recordingStatus : language.text("오디오 입력을 준비하고 있습니다.", "Preparing audio input.") }
         if interrupted { return language.text("표시할 자막이 없습니다.", "No captions to show.") }
+        if capture.isPaused { return language.text("녹음을 일시정지했습니다.", "Recording paused.") }
         if capture.isRecording { return language.text("듣고 있습니다…", "Listening…") }
         return language.text("녹음을 시작하면 여기에 실시간 자막이 표시됩니다.", "Start a recording to see live captions here.")
     }
@@ -33,7 +34,7 @@ struct LiveCaptionWindow: View {
                     Label(language.text("녹음 중단", "Recording interrupted"), systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange).font(.headline)
                 } else {
-                    Circle().fill(capture.isRecording ? Color.red : .secondary).frame(width: 6, height: 6)
+                    Circle().fill(capture.isPaused ? Color.orange : capture.isRecording ? Color.red : .secondary).frame(width: 6, height: 6)
                     Text(heading)
                         .font(.system(size: 13, weight: .semibold))
                 }

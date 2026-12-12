@@ -1,4 +1,34 @@
 import Foundation
+import SiftCore
+
+/// Keep provider-supplied fields, which can echo transcript or credential data, out of saved errors.
+enum SummaryRequestError: String, LocalizedError {
+    case inputLength = "서비스의 입력 길이 한도를 초과했습니다. 참고 자료를 제외하거나 전사를 줄여 주세요 (HTTP 400)."
+    case outputFormat = "서비스가 요약 출력 형식을 거절했습니다. 설정에서 다른 요약 모델을 선택해 주세요 (HTTP 400)."
+    case model = "서비스가 선택한 요약 모델을 거절했습니다. 설정에서 모델 목록을 새로고침해 주세요 (HTTP 400)."
+    case unspecified = "서비스가 요약 요청을 거절했습니다. 지원 문의 시 선택한 모델 이름과 HTTP 400을 알려 주세요."
+
+    var errorDescription: String? { rawValue }
+
+    init(provider: CloudProvider, data: Data) {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let error = json["error"] as? [String: Any] else { self = .unspecified; return }
+        switch provider {
+        case .openAI:
+            let code = error["code"] as? String
+            let parameter = error["param"] as? String
+            if code == "context_length_exceeded" { self = .inputLength }
+            else if code == "model_not_found" || parameter == "model" { self = .model }
+            else if code == "invalid_json_schema" || parameter == "text.format" || parameter?.hasPrefix("text.format.") == true {
+                self = .outputFormat
+            } else { self = .unspecified }
+        case .anthropic:
+            let tooLong = (error["message"] as? String)?.hasPrefix("prompt is too long") == true
+            self = error["type"] as? String == "invalid_request_error" && tooLong ? .inputLength : .unspecified
+        case .deepgram: self = .unspecified
+        }
+    }
+}
 
 enum ProviderError: LocalizedError {
     case key, model, language, invalidResponse, audio, empty, tooLong, refused, incomplete

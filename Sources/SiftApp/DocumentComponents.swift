@@ -1,6 +1,11 @@
 import SwiftUI
 import SiftCore
 
+struct RecordingTitleRename: Identifiable {
+    let id: UUID
+    let originalTitle: String
+}
+
 /// Retain failed drafts for this app session, including when the reader switches documents.
 @MainActor
 final class DocumentTextWriter {
@@ -13,6 +18,31 @@ final class DocumentTextWriter {
     static let shared = DocumentTextWriter()
     private(set) var pending: [UUID: Draft] = [:]
     private var saves: [UUID: Task<Void, Never>] = [:]
+
+    func beginRename(id: UUID, model: WorkspaceModel) -> RecordingTitleRename? {
+        flush(id, model: model)
+        guard pending[id] == nil, let store = model.store else { return nil }
+        do {
+            return RecordingTitleRename(id: id, originalTitle: try store.load(id: id).title)
+        } catch {
+            model.errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func rename(_ edit: RecordingTitleRename, to proposedTitle: String, model: WorkspaceModel) -> Bool {
+        let title = proposedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return false }
+        let conflict = model.preferences.interfaceLanguage.text(
+            "제목이 변경되었습니다. 취소한 뒤 다시 열어 최신 제목을 확인해 주세요.",
+            "The title changed. Cancel and reopen Rename to see the latest title.")
+        guard pending[edit.id]?.title == nil else { model.errorMessage = conflict; return false }
+        return model.patch(id: edit.id) { document in
+            guard document.title == edit.originalTitle else { throw SiftUIError.message(conflict) }
+            document.title = title
+            document.titleEditedByUser = true
+        }
+    }
 
     func update(_ field: WritableKeyPath<Draft, String?>, to text: String, id: UUID, model: WorkspaceModel) {
         pending[id, default: Draft()][keyPath: field] = text
@@ -155,7 +185,7 @@ struct TranscriptPassage: View {
     let isPlaying: Bool
     let canPlay: Bool
     let canEdit: Bool
-    let play: () -> Void
+    let seek: () -> Void
     let edit: () -> Void
     let rename: (() -> Void)?
     let inspect: (() -> Void)?
@@ -169,11 +199,11 @@ struct TranscriptPassage: View {
                         .contextMenu { if segment.speakerID != nil, rename != nil { renameButton } }
                 }
                 if showsTimeline {
-                Button(durationLabel(segment.start), action: play)
-                    .font(SiftTypography.secondary.monospacedDigit()).foregroundStyle(.secondary)
-                    .buttonStyle(.plain).disabled(!canPlay)
-                    .accessibilityLabel(language.text("\(durationLabel(segment.start))부터 재생", "Play from \(durationLabel(segment.start))"))
-                    .help(language.text("이 시점부터 재생", "Play from here"))
+                    Button(durationLabel(segment.start), action: seek)
+                        .font(SiftTypography.secondary.monospacedDigit()).foregroundStyle(.secondary)
+                        .buttonStyle(.plain).disabled(!canPlay)
+                        .accessibilityLabel(language.text("재생 위치를 \(durationLabel(segment.start))로 이동", "Seek to \(durationLabel(segment.start))"))
+                        .help(language.text("이 시점으로 이동", "Seek here"))
                 }
                 if !segment.isFinal { Text(isRecording ? language.text("인식 중", "Listening") : language.text("실시간 자막 · 미확정", "Live caption · provisional")).font(SiftTypography.secondary).foregroundStyle(.secondary) }
                 else if segment.origin == .edited { Text(language.text("수정됨", "Edited")).font(SiftTypography.secondary).foregroundStyle(.secondary) }

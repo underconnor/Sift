@@ -47,7 +47,10 @@ def copy(name):
     out = target / name
     shutil.copy2(src, out)
     out.chmod(0o755)
-    subprocess.run(["codesign", "--force", "--sign", sys.argv[3], str(out)], check=True)
+    sign = ["codesign", "--force", "--sign", sys.argv[3]]
+    if sys.argv[3] != "-":
+        sign.extend(["--options", "runtime", "--timestamp"])
+    subprocess.run([*sign, str(out)], check=True)
 copy("llama-completion")
 # Preserve the notices delivered with this pinned upstream artifact.
 for entry in source.iterdir():

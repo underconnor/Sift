@@ -45,7 +45,7 @@ final class TranscriptDocumentTextTests: XCTestCase {
         XCTAssertEqual(pasteboard.string(forType: .string), "🐈\n\n둘째 👩🏽‍🔬 정정\n\n마지막")
     }
 
-    func testParagraphAndSegmentMenuTargetsAreDistinctAndHeadingsDoNotSeek() throws {
+    func testOnlyTimestampAndSpokenTextSeekAndMenuActionsStillTargetTheirPassage() throws {
         let application = NSApplication.shared
         let (view, content) = makeView(headers: true)
         let string = view.string as NSString
@@ -54,7 +54,12 @@ final class TranscriptDocumentTextTests: XCTestCase {
         let secondHeader = string.range(of: "00:07").location
         let edited = string.range(of: "정정").location
         XCTAssertNil(view.seekTime(at: firstHeader))
-        XCTAssertNil(view.seekTime(at: secondHeader))
+        for offset in 0..<5 {
+            XCTAssertEqual(view.seekTime(at: secondHeader + offset), 7)
+        }
+        XCTAssertNil(view.seekTime(at: NSMaxRange(string.range(of: "00:07"))))
+        XCTAssertNil(view.seekTime(at: string.range(of: "  ·  ").location))
+        XCTAssertNil(view.seekTime(at: string.range(of: "Edited").location))
         XCTAssertEqual(view.seekTime(at: string.range(of: "👩🏽‍🔬").location + 1), 7)
         XCTAssertEqual(view.seekTime(at: edited), 8)
         var editedID: UUID?, renamedID: UUID?, inspectedID: UUID?, focusedID: UUID?

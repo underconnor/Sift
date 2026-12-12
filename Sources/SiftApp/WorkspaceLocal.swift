@@ -17,6 +17,7 @@ extension WorkspaceModel {
         if startingRecording && !capture.isRecording { return preferences.interfaceLanguage.text("오디오 입력을 준비하고 있습니다.", "Preparing audio input.") }
         if let captureInterruption { return localMessage(captureInterruption) }
         if recordingID != nil {
+            if capture.isPaused { return preferences.interfaceLanguage.text("일시정지한 동안의 소리는 저장되지 않습니다.", "Audio is not saved while paused.") }
             if let failure = capture.pcmStreamError { return localMessage(failure) }
             if !localAI.ready { return localMessage(localAI.captionStatus) }
             return capture.pcmStreamLagging ? preferences.interfaceLanguage.text("전사가 녹음을 따라잡는 중…", "Transcription is catching up…") : localMessage(localAI.captionStatus)

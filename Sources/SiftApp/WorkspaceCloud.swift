@@ -22,20 +22,15 @@ final class SummaryConsentQueue {
 @MainActor
 extension WorkspaceModel {
     var pendingCloudPreset: CloudPreset? { CloudCatalog.preset(id: pendingCloudPresetID) }
-    var pendingCloudEstimate: Double {
+    var pendingCloudCalls: Int {
         guard let document = pendingCloudDocument, let preset = pendingCloudPreset else { return 0 }
-        let duration = document.audioFiles.first(where: { $0.source == .mixed })?.duration ?? document.audioFiles.map(\.duration).max() ?? document.duration
-        let context = useReferenceContext && preset.supportsReferences ? referenceContext(document) : ""
-        if preset.kind == .summary {
-            return (try? CloudInferenceService.estimatedSummaryUSD(presetID: preset.id, segments: document.displaySegments,
-                                                                  context: context, speakerLanguage: preferences.interfaceLanguage)) ?? 0
-        }
-        return preset.estimatedUSD(audioSeconds: duration,
-                                   inputBytes: document.exportTranscript(language: preferences.interfaceLanguage).utf8.count + context.utf8.count)
+        let duration = document.audioFiles.first(where: { $0.source == .mixed })?.duration
+            ?? document.audioFiles.map(\.duration).max() ?? document.duration
+        return CloudInferenceService.expectedCalls(preset: preset, seconds: duration)
     }
-    var pendingCloudExceedsBudget: Bool {
-        guard let budget = preferences.cloud.monthlyBudgetUSD else { return false }
-        return (cloudUsage?.estimatedUSD ?? 0) + pendingCloudEstimate > budget
+    var cloudCallLimitReached: Bool {
+        guard let limit = preferences.cloud.monthlyCallLimit else { return false }
+        return (cloudUsage?.entries.count ?? 0) >= limit
     }
     func refreshCloudUsage() {
         guard let store else { return }
@@ -226,7 +221,7 @@ extension WorkspaceModel {
     func launchCloudAction() -> Task<Void, Never>? {
         guard verifyCloudSettings() else { dismissCloudConsent(); return nil }
         guard let document = pendingCloudDocument, let preset = pendingCloudPreset,
-              !cloudUsageRefreshing, cloudUsageError == nil, cloudUsage != nil,
+              !cloudUsageRefreshing, cloudUsageError == nil, cloudUsage != nil, !cloudCallLimitReached,
               preset.kind == (pendingCloudAction == .transcribe ? .transcription : .summary),
               cloudTasks[document.id] == nil, !busyRecordings.contains(document.id), pendingCloudSaves[document.id] == nil else { return nil }
         let approved = ApprovedCloudRequest(document: document, action: pendingCloudAction, preset: preset,

@@ -375,6 +375,14 @@ extension LocalWorkspaceController {
     ]
 
     private static let englishMessages: [String: String] = [
+        "이번 달 API 사용 기록이 저장 용량에 도달해 추가 전송을 중지했습니다.": "API requests are blocked because this month’s usage log has reached its storage limit.",
+        "이번 달 API 호출 한도에 도달했습니다. 설정에서 호출 한도를 변경할 수 있습니다.": "Monthly API call limit reached. You can change the limit in Settings.",
+        "API 사용 기록의 값이 올바르지 않습니다.": "The API usage record contains an invalid value.",
+        "서비스의 입력 길이 한도를 초과했습니다. 참고 자료를 제외하거나 전사를 줄여 주세요 (HTTP 400).": "The summary exceeds the provider’s input limit. Remove references or shorten the transcript (HTTP 400).",
+        "서비스가 요약 출력 형식을 거절했습니다. 설정에서 다른 요약 모델을 선택해 주세요 (HTTP 400).": "The provider rejected the summary output format. Choose another summary model in Settings (HTTP 400).",
+        "서비스가 선택한 요약 모델을 거절했습니다. 설정에서 모델 목록을 새로고침해 주세요 (HTTP 400).": "The provider rejected the selected summary model. Refresh the model list in Settings (HTTP 400).",
+        "서비스가 요약 요청을 거절했습니다. 지원 문의 시 선택한 모델 이름과 HTTP 400을 알려 주세요.": "The provider rejected the summary request. Include the selected model name and HTTP 400 when contacting support.",
+        "서비스 응답을 받았지만 사용 내역을 갱신하지 못했습니다. 이 요청은 호출 횟수에 포함됩니다.": "The provider responded but usage could not be updated. This attempt still counts toward your limit.",
         "이번 달 Sift 예상 사용액이 예산을 초과하여 요청을 보내지 않았습니다.": "The request was not sent because it would exceed this month's estimated Sift budget.",
         "예상 비용 또는 월 예산을 확인해 주세요.": "Check the estimated cost or monthly budget.",
         "사용 내역을 확인할 수 없어 비용이 발생하는 요청을 중지했습니다.": "Paid requests are blocked because usage history could not be verified.",

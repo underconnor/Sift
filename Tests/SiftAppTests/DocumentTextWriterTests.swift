@@ -6,6 +6,60 @@ import XCTest
 
 @MainActor
 final class DocumentTextWriterTests: XCTestCase {
+    func testSidebarRenameStartsWithPendingHeaderAndPreservesNewerNotesAndSelection() async throws {
+        let recording = RecordingDocument(title: "Initial")
+        let other = RecordingDocument(title: "Other")
+        let (model, store) = try workspace(for: recording, additional: [other])
+        let writer = DocumentTextWriter()
+        writer.update(\.title, to: "Latest header", id: recording.id, model: model)
+        let rename = try XCTUnwrap(writer.beginRename(id: recording.id, model: model))
+        XCTAssertEqual(rename.originalTitle, "Latest header")
+        model.selection = other.id
+        try store.update(id: recording.id) { $0.notes = "Later notes" }
+
+        XCTAssertTrue(writer.rename(rename, to: "  Sidebar title  ", model: model))
+        XCTAssertTrue(writer.flushAll(model: model))
+        let saved = try store.load(id: recording.id)
+        XCTAssertEqual(saved.title, "Sidebar title")
+        XCTAssertTrue(saved.titleEditedByUser)
+        XCTAssertEqual(saved.notes, "Later notes")
+        XCTAssertEqual(try store.load(id: other.id), other)
+        XCTAssertEqual(model.selection, other.id)
+    }
+
+    func testSidebarRenameRejectsBlankAndConcurrentTitleWithoutWritingOrLosingDrafts() async throws {
+        let recording = RecordingDocument(title: "Initial")
+        let (model, store) = try workspace(for: recording)
+        let writer = DocumentTextWriter()
+        let rename = try XCTUnwrap(writer.beginRename(id: recording.id, model: model))
+        XCTAssertFalse(writer.rename(rename, to: " \n", model: model))
+        XCTAssertEqual(try store.load(id: recording.id), recording)
+
+        let newer = try store.update(id: recording.id) { $0.title = "Later title" }
+        XCTAssertFalse(writer.rename(rename, to: "Stale rename", model: model))
+        XCTAssertEqual(try store.load(id: recording.id), newer)
+        let retry = try XCTUnwrap(writer.beginRename(id: recording.id, model: model))
+        XCTAssertEqual(retry.originalTitle, "Later title")
+        writer.update(\.title, to: "New header draft", id: recording.id, model: model)
+        XCTAssertFalse(writer.rename(retry, to: "Stale again", model: model))
+        XCTAssertTrue(writer.flushAll(model: model))
+        XCTAssertEqual(try store.load(id: recording.id).title, "New header draft")
+    }
+
+    func testSidebarTitleSurvivesAutomaticSummaryTitle() async throws {
+        let recording = RecordingDocument(title: "Generated", titleEditedByUser: false)
+        let (model, store) = try workspace(for: recording)
+        let writer = DocumentTextWriter()
+        let rename = try XCTUnwrap(writer.beginRename(id: recording.id, model: model))
+        XCTAssertTrue(writer.rename(rename, to: "My title", model: model))
+        let summary = SummaryRevision(modelID: "fixture", transcriptFingerprint: "fixture",
+                                      content: "Summary", generatedTitle: "Automatic title")
+        XCTAssertTrue(model.patch(id: recording.id) { $0.applySummary(summary, replaceTitle: true) })
+        let saved = try store.load(id: recording.id)
+        XCTAssertEqual(saved.title, "My title")
+        XCTAssertEqual(saved.summary, "Summary")
+    }
+
     func testFlushAllSavesPendingCommaSeparatedTagsWithoutClosingEditor() async throws {
         let document = RecordingDocument(title: "Open tag editor", tags: ["Old"])
         let (model, store) = try workspace(for: document)

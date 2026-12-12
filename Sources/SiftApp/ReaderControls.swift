@@ -35,7 +35,7 @@ struct SidebarRecorderWidget: View {
                 if model.recordingID != nil {
                     Button(action: showRecording) {
                         HStack(spacing: 8) {
-                            Circle().fill(model.recordingNeedsSave ? Color.orange : .red).frame(width: 7, height: 7)
+                            Circle().fill(model.recordingNeedsSave || capture.isPaused ? Color.orange : .red).frame(width: 7, height: 7)
                             Text(model.recordingStatus).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                             Spacer(minLength: 4)
                             Text(durationLabel(capture.elapsed)).font(.system(size: 13, weight: .medium).monospacedDigit())

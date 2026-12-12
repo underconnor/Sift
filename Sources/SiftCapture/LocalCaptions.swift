@@ -72,13 +72,15 @@ final class LocalCaptions {
     private var window: SpeechWindow?
     private var id: UUID?
     private var windowStart = 0.0
+    private var windowPeriod = 0.0
+    private var closedThrough = -Double.infinity
     private var lastEnd = 0.0
     private var receivedText = false
     private var fastFailures = 0
     private var disabled = false
     private var draining = false
     private var stopped = false
-    private var pending = [(buffer: AVAudioPCMBuffer, time: Double)]()
+    private var pending = [(buffer: AVAudioPCMBuffer, time: Double, period: Double)]()
     private var finished: (() -> Void)?
     var segments: [TranscriptSegment] { timeline.segments }
 
@@ -90,23 +92,24 @@ final class LocalCaptions {
         self.warn = warn
     }
 
-    func append(_ buffer: AVAudioPCMBuffer, at time: Double) {
-        guard !stopped, !disabled else { return }
-        if window != nil, !draining, time - windowStart >= 50 || time - lastEnd > 0.25 {
-            drain()
+    func append(_ buffer: AVAudioPCMBuffer, at time: Double, period: Double = 0) {
+        guard !stopped else { return }
+        offer(buffer, at: time, period: period)
+    }
+
+    private func offer(_ buffer: AVAudioPCMBuffer, at time: Double, period: Double) {
+        guard !disabled else { return }
+        if window != nil, !draining, period != windowPeriod || time - windowStart >= 50 || time - lastEnd > 0.25 {
+            endWindow()
         }
         if draining {
-            pending.append((buffer, time))
+            pending.append((buffer, time, period))
             // Bound queued audio even if callbacks are delayed while a device supplies very small packets.
             if pending.count >= 128 || time - (pending.first?.time ?? time) >= 1.5 { retire() }
             return
         }
-        feed(buffer, at: time)
-    }
-
-    private func feed(_ buffer: AVAudioPCMBuffer, at time: Double) {
-        guard !disabled else { return }
         if window == nil {
+            windowPeriod = period
             let generation = timeline.begin(at: time)
             id = generation
             windowStart = time
@@ -152,7 +155,13 @@ final class LocalCaptions {
         retire()
     }
 
-    private func drain() {
+    /// Packets already queued behind a draining recognizer must also flush on pause.
+    func closePeriod(_ period: Double) {
+        closedThrough = max(period, closedThrough)
+        if windowPeriod <= closedThrough { endWindow() }
+    }
+
+    func endWindow() {
         guard let window, !draining, let generation = id else { return }
         draining = true
         window.endAudio()
@@ -169,7 +178,8 @@ final class LocalCaptions {
         draining = false
         let buffered = pending
         pending.removeAll(keepingCapacity: true)
-        for packet in buffered { feed(packet.buffer, at: packet.time) }
+        for packet in buffered { offer(packet.buffer, at: packet.time, period: packet.period) }
+        if windowPeriod <= closedThrough { endWindow() }
         if stopped { finishIfReady() }
     }
 
@@ -180,7 +190,7 @@ final class LocalCaptions {
     }
 
     private func finishIfReady() {
-        if window != nil { drain() }
+        if window != nil { endWindow() }
         else {
             let completion = finished
             finished = nil

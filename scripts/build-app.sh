@@ -27,6 +27,8 @@ for notice in "$app_dir/Contents/Helpers/SiftSummaryRuntime"/LICENSE* "$app_dir/
 done
 cp .build/checkouts/argmax-oss-swift/LICENSE "$app_dir/Contents/Resources/ThirdParty/Argmax-LICENSE"
 cp .build/checkouts/argmax-oss-swift/NOTICES "$app_dir/Contents/Resources/ThirdParty/Argmax-NOTICES"
+cp LICENSE "$app_dir/Contents/Resources/Sift-LICENSE"
+cp .build/checkouts/swift-argument-parser/LICENSE.txt "$app_dir/Contents/Resources/ThirdParty/ArgumentParser-LICENSE"
 cp Resources/Info.plist "$app_dir/Contents/Info.plist"
 if [ -f Resources/Brand/Sift.icns ]; then
   cp Resources/Brand/Sift.icns "$app_dir/Contents/Resources/AppIcon.icns"
@@ -34,9 +36,13 @@ fi
 if [ "$configuration" = release ]; then
   strip -x "$app_dir/Contents/MacOS/Sift" "$app_dir/Contents/Helpers/sift-mcp" "$app_dir/Contents/Helpers/sift-speakers"
 fi
-codesign --force --sign "${SIFT_SIGN_IDENTITY:--}" "$app_dir/Contents/Helpers/sift-mcp"
-codesign --force --sign "${SIFT_SIGN_IDENTITY:--}" "$app_dir/Contents/Helpers/sift-speakers"
-codesign --force --sign "${SIFT_SIGN_IDENTITY:--}" "$app_dir"
+sign_args=(--force --sign "${SIFT_SIGN_IDENTITY:--}")
+if [[ "${SIFT_SIGN_IDENTITY:--}" != "-" ]]; then
+  sign_args+=(--options runtime --timestamp)
+fi
+codesign "${sign_args[@]}" "$app_dir/Contents/Helpers/sift-mcp"
+codesign "${sign_args[@]}" "$app_dir/Contents/Helpers/sift-speakers"
+codesign "${sign_args[@]}" "$app_dir"
 codesign --verify --deep --strict "$app_dir"
 plutil -lint "$app_dir/Contents/Info.plist"
 printf 'Built %s\n' "$app_dir"

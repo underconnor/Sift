@@ -9,6 +9,7 @@ final class TapPCMReceiver: @unchecked Sendable {
     private let slots: DispatchSemaphore
     private let pipeline: CaptureAudioIO
     private let capacity: UInt32
+    private let sampleRate: Double
     private let bytesPerFrame: UInt32
     private let channelsPerBuffer: UInt32
     private let planeCount: Int
@@ -25,6 +26,7 @@ final class TapPCMReceiver: @unchecked Sendable {
         self.capacity = capacity
         self.accepting = initiallyAccepting
         self.pipeline = pipeline
+        sampleRate = format.sampleRate
         bytesPerFrame = format.streamDescription.pointee.mBytesPerFrame
         channelsPerBuffer = format.isInterleaved ? format.channelCount : 1
         planeCount = format.isInterleaved ? 1 : Int(format.channelCount)
@@ -49,6 +51,11 @@ final class TapPCMReceiver: @unchecked Sendable {
         guard frames <= capacity, input.allSatisfy({ $0.mNumberChannels == channelsPerBuffer && $0.mDataByteSize == bytes && $0.mData != nil }) else {
             return fail("시스템 오디오 입력 버퍼의 형식이나 크기가 변경되어 녹음을 중단했습니다.")
         }
+        let duration = Double(frames) / sampleRate
+        let host = time.mFlags.contains(.hostTimeValid)
+            ? AVAudioTime.seconds(forHostTime: time.mHostTime)
+            : CaptureAudioIO.hostTime - duration
+        guard pipeline.acceptsPacket(at: host, duration: duration) else { return }
         guard slots.wait(timeout: .now()) == .success else {
             return fail("시스템 오디오 입력을 저장하는 속도가 부족해 녹음을 중단했습니다. 앞부분은 보존됩니다.")
         }
@@ -59,9 +66,6 @@ final class TapPCMReceiver: @unchecked Sendable {
         for i in input.indices {
             memcpy(output[i].mData!, input[i].mData!, Int(bytes))
         }
-        let host = time.mFlags.contains(.hostTimeValid)
-            ? AVAudioTime.seconds(forHostTime: time.mHostTime)
-            : CaptureAudioIO.hostTime - buffer.durationSeconds
         pipeline.queue.async { [slots, pipeline] in
             defer { slots.signal() }
             pipeline.acceptTap(buffer, host: host)
