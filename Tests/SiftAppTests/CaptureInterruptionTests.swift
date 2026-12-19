@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import Darwin
 import SiftCore
 import XCTest
 @testable import SiftCapture
@@ -7,6 +8,42 @@ import XCTest
 
 @MainActor
 final class CaptureInterruptionTests: XCTestCase {
+    func testPauseDrainsNewestCaptionsAfterBlockedWriteWithoutAnotherTick() async throws {
+        let recording = RecordingDocument(title: "Stalled device", status: .recording)
+        let (workspace, store) = try workspace(for: recording)
+        let previous = WorkspaceModel.hasActiveWork
+        defer { WorkspaceModel.hasActiveWork = previous; workspace.releaseRecordingActivity() }
+        let pipeline = CaptureAudioIO(directory: try store.directory(for: recording.id), source: .microphone,
+                                      onLevel: { _ in }, onFailure: { XCTFail($0) })
+        _ = try workspace.capture.arm(pipeline)
+        workspace.recordingID = recording.id
+        // Hold the same lock as LibraryStore on a separate descriptor. The
+        // watchdog prevents a future main-thread I/O regression hanging CI.
+        let fd = open(store.rootURL.path, O_RDONLY | O_DIRECTORY)
+        guard fd >= 0 else { return XCTFail("Could not open synthetic library") }
+        guard flock(fd, LOCK_EX) == 0 else { close(fd); return XCTFail("Could not lock synthetic library") }
+        let release = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            _ = release.wait(timeout: .now() + 3)
+            _ = flock(fd, LOCK_UN)
+            _ = close(fd)
+        }
+        defer { release.signal() }
+        let caption = TranscriptSegment(start: 0, end: 1, text: "최신 자막", origin: .live)
+        let task = try XCTUnwrap(workspace.checkpointRecording(recording.id, elapsed: 0))
+        try await Task.sleep(for: .milliseconds(40))
+        workspace.checkpointRecording(recording.id, elapsed: 1, segments: [caption])
+        workspace.capture.pause()
+        XCTAssertEqual(workspace.selectedDocument?.segments, [caption])
+        release.signal()
+        await task.value
+        let saved = try store.load(id: recording.id)
+        XCTAssertEqual(saved.segments, [caption])
+        XCTAssertEqual(saved.duration, 1, accuracy: 0.001)
+        XCTAssertTrue(workspace.capture.isPaused)
+        await workspace.stopRecording()
+    }
+
     func testSyntheticCaptureProtectsSleepOnlyWhileActivelyRecording() async throws {
         let recording = RecordingDocument(title: "Capture activity", status: .recording)
         let (workspace, store) = try workspace(for: recording)

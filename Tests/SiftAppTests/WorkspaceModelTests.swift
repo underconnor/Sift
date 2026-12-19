@@ -135,6 +135,23 @@ final class WorkspaceModelTests: XCTestCase {
         XCTAssertEqual(model.sidebarRows(collapsed: []).first?.document?.segments, [caption])
     }
 
+    func testInFlightCheckpointCoalescesDueUpdatesToTheLastSnapshot() async throws {
+        let recording = RecordingDocument(title: "Lecture", status: .recording)
+        let (model, store) = try workspace(for: recording)
+        model.recordingID = recording.id
+        let now = ContinuousClock.now
+        let running = try XCTUnwrap(model.checkpointRecording(recording.id, elapsed: 0, now: now))
+        for t in 4...9 {
+            let row = TranscriptSegment(start: 0, end: Double(t), text: "Caption \(t)", origin: .live)
+            model.checkpointRecording(recording.id, elapsed: Double(t), segments: [row], now: now + .seconds(t))
+        }
+        await running.value
+        let saved = try store.load(id: recording.id)
+        XCTAssertEqual(saved.duration, 9)
+        XCTAssertEqual(saved.segments.map(\.text), ["Caption 9"])
+        XCTAssertNil(model.checkpointRecording(recording.id, elapsed: 10, now: now + .seconds(10)))
+    }
+
     func testQueuedCheckpointCannotOverwriteFinalOrNewerEdits() async throws {
         let recording = RecordingDocument(title: "Lecture", status: .recording)
         let (model, store) = try workspace(for: recording)
@@ -143,11 +160,12 @@ final class WorkspaceModelTests: XCTestCase {
         let partial = TranscriptSegment(start: 0, end: 1, text: "Early", origin: .live)
         let later = TranscriptSegment(start: 0, end: 2, text: "Later", origin: .live)
         let task = try XCTUnwrap(model.checkpointRecording(recording.id, elapsed: 1, segments: [partial], now: first))
-        model.checkpointRecording(recording.id, elapsed: 2, segments: [later], now: first + .seconds(1))
+        model.checkpointRecording(recording.id, elapsed: 2, segments: [later], flush: true, now: first + .seconds(1))
         XCTAssertTrue(model.patch(id: recording.id) { $0.notes = "Edited in parallel" })
         await task.value
         XCTAssertEqual(try store.load(id: recording.id).segments, [later])
         let pending = try XCTUnwrap(model.checkpointRecording(recording.id, elapsed: 5, now: first + .seconds(4)))
+        model.checkpointRecording(recording.id, elapsed: 5.5, segments: [partial], flush: true, now: first + .seconds(5))
         let final = TranscriptSegment(start: 0, end: 6, text: "Final", origin: .live)
         XCTAssertTrue(model.finishRecording(assets: [], duration: 6, segments: [final], failure: nil))
         await pending.value
@@ -198,22 +216,24 @@ final class WorkspaceModelTests: XCTestCase {
         let existing = try Data(contentsOf: manifest)
         try Data("unavailable".utf8).write(to: manifest, options: .atomic)
         let tail = TranscriptSegment(start: 7, end: 8, text: "Still available", origin: .live)
-        await model.checkpointRecording(recording.id, elapsed: 9, segments: [tail], now: first + .seconds(8))?.value
+        let writing = try XCTUnwrap(model.checkpointRecording(recording.id, elapsed: 8, now: first + .seconds(8)))
+        model.checkpointRecording(recording.id, elapsed: 9, segments: [tail], flush: true, now: first + .seconds(9))
+        await writing.value
         XCTAssertNotNil(model.errorMessage)
         XCTAssertEqual(model.documents.first { $0.id == recording.id }?.segments, [tail])
         model.errorMessage = nil
         for tick in 1...15 {
-            model.checkpointRecording(recording.id, elapsed: 9 + Double(tick) / 4,
-                                      now: first + .seconds(8) + .milliseconds(tick * 250))
+            XCTAssertNil(model.checkpointRecording(recording.id, elapsed: 9 + Double(tick) / 4, flush: tick == 1,
+                                                    now: first + .seconds(9) + .milliseconds(tick * 250)))
         }
         XCTAssertNil(model.errorMessage, "No retry storm while the file is still inaccessible")
         try existing.write(to: manifest, options: .atomic)
-        await model.checkpointRecording(recording.id, elapsed: 13, now: first + .seconds(12))?.value
+        await model.checkpointRecording(recording.id, elapsed: 13, now: first + .seconds(13))?.value
         let saved = try store.load(id: recording.id)
         XCTAssertEqual(saved.segments, [tail])
         XCTAssertEqual(saved.duration, 13)
         model.recordingID = other.id
-        await model.checkpointRecording(other.id, elapsed: 1, now: first + .seconds(13))?.value
+        await model.checkpointRecording(other.id, elapsed: 1, now: first + .seconds(14))?.value
         XCTAssertEqual(try store.load(id: other.id).duration, 1)
     }
 

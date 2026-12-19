@@ -130,7 +130,8 @@ final class WorkspaceModel: ObservableObject {
     private(set) var store: LibraryStore?
     private var subscriptions: Set<AnyCancellable> = []
     private var checkpointTask: Task<Void, Never>?
-    private var lastCaptureAttempt: (id: UUID, time: ContinuousClock.Instant)?
+    private var queuedCheckpoint: (snapshot: CaptureCheckpoint, time: ContinuousClock.Instant)?
+    private var lastCaptureAttempt: (id: UUID, time: ContinuousClock.Instant, failed: Bool)?
     var pendingCloudID: UUID?
     var cloudTasks: [UUID: Task<Void, Never>] = [:]
     let providerKeyLoader: (CloudProvider) throws -> String?
@@ -222,6 +223,11 @@ final class WorkspaceModel: ObservableObject {
                     self.releaseRecordingActivity()
                 }
             }.store(in: &subscriptions)
+        capture.$isPaused.removeDuplicates().dropFirst().sink { [weak self] paused in
+            guard paused, let self, self.capture.isRecording, let id = self.recordingID else { return }
+            // The elapsed timer is now off, so it cannot trigger the next save.
+            self.checkpointRecording(id, elapsed: self.capture.elapsed, flush: true)
+        }.store(in: &subscriptions)
         capture.$isRecording.removeDuplicates().dropFirst().sink { [weak self] active in
             guard let self, let id = self.recordingID else { return }
             if active {
@@ -367,41 +373,67 @@ final class WorkspaceModel: ObservableObject {
     private func cancelCheckpoint() {
         checkpointTask?.cancel()
         checkpointTask = nil
+        queuedCheckpoint = nil
     }
 
-    /// Keep the preview current even if a disk write is slow or fails. A single
-    /// writer owns the retry interval, independent of edits to other documents.
+    /// Keep the preview current even if a disk write is slow or fails. Only
+    /// the latest due snapshot waits behind the one already being written.
     @discardableResult
     func checkpointRecording(_ id: UUID, elapsed: TimeInterval, segments: [TranscriptSegment]? = nil,
-                             now: ContinuousClock.Instant = .now) -> Task<Void, Never>? {
+                             flush: Bool = false, now: ContinuousClock.Instant = .now) -> Task<Void, Never>? {
         guard recordingID == id, pendingRecordingResult == nil,
               let index = documents.firstIndex(where: { $0.id == id }) else { return nil }
         let due = lastCaptureAttempt.map { $0.id != id || now - $0.time >= .seconds(4) } ?? true
-        let shouldWrite = due && checkpointTask == nil
+        let pauseTail = flush || (capture.isPaused && segments != nil)
+        let shouldWrite = due || (pauseTail && lastCaptureAttempt?.failed != true)
         guard shouldWrite || segments != nil else { return nil }
         var current = documents[index]
-        current.duration = max(current.duration, elapsed)
+        current.duration = max(current.duration, elapsed, queuedCheckpoint?.snapshot.duration ?? 0)
         current.updatedAt = Date()
         if let segments { current.segments = segments }
-        updateLiveRow(current, at: index, textChanged: segments != nil)
-        guard shouldWrite, let store else { return nil }
-        lastCaptureAttempt = (id, now)
+        // Only the status clock needs each elapsed tick during a storage stall.
+        if checkpointTask == nil || segments != nil || flush {
+            updateLiveRow(current, at: index, textChanged: segments != nil)
+        }
+        guard shouldWrite || queuedCheckpoint != nil, let store else { return nil }
         let snapshot = CaptureCheckpoint(id: id, duration: current.duration, segments: current.segments)
+        if let checkpointTask {
+            queuedCheckpoint = (snapshot, now)
+            return checkpointTask
+        }
+        lastCaptureAttempt = (id, now, false)
         let task = Task(priority: .utility) { [weak self] in
-            do {
-                try await snapshot.save(in: store)
-            } catch is CancellationError {
-                // An explicit edit or the final recording result superseded this checkpoint.
-            } catch {
-                if !Task.isCancelled, let self, self.recordingID == id {
-                    self.errorMessage = self.preferences.interfaceLanguage.text("저장하지 못했습니다: ", "Could not save: ")
-                        + error.localizedDescription
-                }
-            }
-            if !Task.isCancelled { self?.checkpointTask = nil }
+            guard let self else { return }
+            await self.writeCheckpoints(startingWith: snapshot, store: store)
         }
         checkpointTask = task
         return task
+    }
+
+    private func writeCheckpoints(startingWith first: CaptureCheckpoint, store: LibraryStore) async {
+        var snapshot = first
+        defer {
+            // A cancelled task can resume after a new writer took its place.
+            if !Task.isCancelled { checkpointTask = nil; queuedCheckpoint = nil }
+        }
+        while !Task.isCancelled {
+            do {
+                try await snapshot.save(in: store)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, recordingID == first.id else { return }
+                let latest = queuedCheckpoint?.time ?? lastCaptureAttempt?.time ?? .now
+                lastCaptureAttempt = (first.id, max(.now, latest), true)
+                errorMessage = preferences.interfaceLanguage.text("저장하지 못했습니다: ", "Could not save: ")
+                    + error.localizedDescription
+                return
+            }
+            guard !Task.isCancelled, let next = queuedCheckpoint else { return }
+            queuedCheckpoint = nil
+            snapshot = next.snapshot
+            lastCaptureAttempt = (first.id, max(.now, next.time), false)
+        }
     }
 
     private func updateLiveRow(_ document: RecordingDocument, at index: Int, textChanged: Bool) {
