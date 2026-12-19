@@ -48,8 +48,10 @@ struct SidebarDrop: DropDelegate {
             return source.categoryID != destination
         case (.recording(let id), .favorites):
             return model.documents.first(where: { $0.id == id })?.isFavorite == false
-        case (.folder(.some), .root): return true
-        case (.folder(let source?), .folder(let destination?)):
+        case (.recording(let id), .root):
+            return model.filter != .favorites && model.documents.first(where: { $0.id == id })?.categoryID != nil
+        case (.folder, .root): return true
+        case (.folder(let source), .folder(let destination)):
             return model.categoryTree.canMove(source, to: destination)
         default: return false
         }

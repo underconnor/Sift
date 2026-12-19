@@ -5,7 +5,7 @@ import SiftCore
 
 struct LiveCaptionWindow: View {
     @Environment(\.interfaceLanguage) private var language
-    @ObservedObject var capture: CaptureController
+    let capture: CaptureController
     @EnvironmentObject private var workspace: WorkspaceModel
     private var preparing: Bool { workspace.startingRecording && !capture.isRecording }
     private var interrupted: Bool { workspace.captureInterruption != nil && !preparing }
@@ -28,6 +28,15 @@ struct LiveCaptionWindow: View {
     }
 
     var body: some View {
+        // Resolve transcript edits once per workspace revision. Clock/level ticks
+        // update only the observed view with its already prepared caption tail.
+        let tail = TranscriptParagraph.group(Array(workspace.liveSegments.suffix(20))).suffix(2)
+        ObservedCaptureView(capture: capture) { _ in
+            content(tail)
+        }
+    }
+
+    private func content(_ tail: ArraySlice<TranscriptParagraph>) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 8) {
                 if interrupted {
@@ -49,11 +58,11 @@ struct LiveCaptionWindow: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
-                    if workspace.liveSegments.isEmpty {
+                    if tail.isEmpty {
                         Text(emptyState)
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(TranscriptParagraph.group(Array(workspace.liveSegments.suffix(20))).suffix(2)) { paragraph in
+                    ForEach(tail) { paragraph in
                         Text(paragraph.text).foregroundStyle(Color.primary).textSelection(.enabled)
                     }
                 }.font(.system(size: 20, weight: .medium)).lineSpacing(6).frame(maxWidth: .infinity, alignment: .leading)

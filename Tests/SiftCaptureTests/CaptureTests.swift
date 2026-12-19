@@ -181,11 +181,15 @@ final class CaptureTests: XCTestCase {
         let controller = CaptureController()
         let io = CaptureAudioIO(directory: folder, source: .microphone, onLevel: { _ in }, onFailure: { XCTFail($0) })
         let origin = try controller.arm(io)
+        let ticking = try XCTUnwrap(controller.timer)
+        XCTAssertTrue(ticking.isValid)
         io.acceptMicrophone(try tone(amplitude: 0.3, frames: 1),
                             time: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: origin)))
         try await Task.sleep(for: .milliseconds(15))
         controller.pause()
         controller.pause()
+        XCTAssertFalse(ticking.isValid)
+        XCTAssertNil(controller.timer)
         let frozen = controller.elapsed
         XCTAssertTrue(controller.isRecording)
         XCTAssertTrue(controller.isPaused)
@@ -201,11 +205,14 @@ final class CaptureTests: XCTestCase {
         controller.pause()
         controller.resume()
         controller.resume()
+        let resumed = try XCTUnwrap(controller.timer)
+        XCTAssertTrue(resumed.isValid)
         XCTAssertFalse(controller.isPaused)
         second.acceptMicrophone(try tone(amplitude: 0.5, frames: 1),
                                 time: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: CaptureAudioIO.hostTime)))
         second.queue.sync {}
         let next = try await controller.stop()
+        XCTAssertFalse(resumed.isValid)
         XCTAssertNotEqual(try XCTUnwrap(next.first).relativePath, assets.first?.relativePath)
     }
 

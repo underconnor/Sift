@@ -5,6 +5,19 @@ import SiftCore
 
 @MainActor
 final class LibraryOrganizationTests: XCTestCase {
+    func testCompactIndentsLeaveRoomForLectureTitlesEvenInDeepFolders() {
+        XCTAssertEqual(SidebarLayout.recordingInset(0), 8)
+        XCTAssertEqual(SidebarLayout.recordingInset(2), 30)
+        for depth in 1...60 {
+            let folder = SidebarLayout.folderInset(depth - 1)
+            let title = SidebarLayout.recordingInset(depth)
+            XCTAssertGreaterThan(title, folder)
+            XCTAssertGreaterThanOrEqual(title, SidebarLayout.recordingInset(depth - 1))
+            // Minimum width, outer padding, and the fixed favorite button area.
+            XCTAssertGreaterThanOrEqual(215 - 20 - 29 - title, 106)
+        }
+    }
+
     func testFlatFavoritesDoNotExposeHiddenFolderDropTargets() throws {
         let folder = RecordingCategory(name: "Course")
         var note = RecordingDocument(title: "Lecture", categoryID: folder.id)
@@ -100,18 +113,44 @@ final class LibraryOrganizationTests: XCTestCase {
         XCTAssertNil(try store.load(id: note.id).categoryID)
     }
 
-    func testCollapseAndSearchKeepAncestryAndUnfiledDropTarget() throws {
+    func testCollapseAndSearchKeepAncestryWithoutUnfiledPlaceholder() throws {
         let year = RecordingCategory(name: "26수업")
         let course = RecordingCategory(name: "인공지능입문", parentID: year.id)
         let note = RecordingDocument(title: "Week 1", categoryID: course.id)
         let (model, _) = try workspace(for: note)
         model.categories = [year, course]
         let rows = model.sidebarRows(collapsed: [])
-        XCTAssertEqual(rows.map(\.id), [.folder(year.id), .folder(course.id), .recording(note.id), .folder(nil)])
-        XCTAssertEqual(rows.map(\.depth), [0,1,2,0])
-        XCTAssertEqual(model.sidebarRows(collapsed: [year.id]).map(\.id), [.folder(year.id), .folder(nil)])
+        XCTAssertEqual(rows.map(\.id), [.folder(year.id), .folder(course.id), .recording(note.id)])
+        XCTAssertEqual(rows.map(\.depth), [0,1,2])
+        XCTAssertEqual(model.sidebarRows(collapsed: [year.id]).map(\.id), [.folder(year.id)])
         model.search = "Week"
         XCTAssertEqual(model.sidebarRows(collapsed: [year.id]).map(\.id), [.folder(year.id), .folder(course.id), .recording(note.id)])
+    }
+
+    func testLooseAndOrphanedRecordingsStayAtRootAndCannotActAsFolderTargets() throws {
+        let course = RecordingCategory(name: "Deep learning")
+        let filed = RecordingDocument(title: "Lesson 1", categoryID: course.id)
+        let loose = RecordingDocument(title: "Lesson 2")
+        let orphan = RecordingDocument(title: "Lesson 3", categoryID: UUID())
+        let (model, _) = try workspace(for: filed, additional: [loose, orphan])
+        model.categories = [course]
+        for query in ["", "Lesson"] {
+            model.search = query
+            let rows = model.sidebarRows(collapsed: [])
+            XCTAssertEqual(rows.count, 4)
+            XCTAssertEqual(rows.map(\.startsLooseRecordings), [false, false, true, false])
+            for doc in [loose, orphan] {
+                let row = try XCTUnwrap(rows.first { $0.id == .recording(doc.id) })
+                XCTAssertEqual(row.depth, 0)
+                XCTAssertNil(row.memberDropTarget)
+            }
+            XCTAssertEqual(rows.filter { $0.document == nil }.map(\.id), [.folder(course.id)])
+            XCTAssertEqual(SidebarDropTarget(item: .folder(course.id), position: .after).guideRow(in: rows), .recording(filed.id))
+        }
+        model.search = ""
+        XCTAssertEqual(model.sidebarRows(collapsed: [course.id]).compactMap(\.document).count, 2)
+        model.search = "Lesson 2"
+        XCTAssertEqual(model.sidebarRows(collapsed: []).map(\.startsLooseRecordings), [false])
     }
 
     func testFolderDragEdgesReorderAndCenterNests() throws {
@@ -151,7 +190,8 @@ final class LibraryOrganizationTests: XCTestCase {
         XCTAssertTrue(model.applyDrop(.recording(doc.id), on: .folder(folder), position: .inside))
         XCTAssertTrue(model.applyDrop(.recording(doc.id), on: .favorites, position: .inside))
         XCTAssertEqual(try store.load(id: doc.id).categoryID, folder)
-        XCTAssertTrue(model.applyDrop(.recording(doc.id), on: .folder(nil), position: .inside))
+        XCTAssertTrue(model.applyDrop(.recording(doc.id), on: .root, position: .inside))
+        XCTAssertFalse(model.applyDrop(.recording(doc.id), on: .root, position: .inside))
         let saved = try store.load(id: doc.id)
         XCTAssertNil(saved.categoryID)
         XCTAssertTrue(saved.isFavorite)

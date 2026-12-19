@@ -2,7 +2,7 @@ import Foundation
 import SiftCore
 
 enum SidebarItem: Hashable, Sendable {
-    case root, favorites, folder(UUID?), recording(UUID)
+    case root, favorites, folder(UUID), recording(UUID)
 }
 
 struct SidebarRow: Identifiable {
@@ -10,11 +10,12 @@ struct SidebarRow: Identifiable {
     let depth: Int
     let count: Int
     let folder: RecordingCategory?
-    let document: RecordingDocument?
+    var document: RecordingDocument?
     let memberDropTarget: SidebarItem?
+    var startsLooseRecordings = false
 
-    init(folder: RecordingCategory?, depth: Int, count: Int) {
-        id = .folder(folder?.id)
+    init(folder: RecordingCategory, depth: Int, count: Int) {
+        id = .folder(folder.id)
         self.folder = folder
         document = nil
         memberDropTarget = nil
@@ -24,12 +25,26 @@ struct SidebarRow: Identifiable {
 
     init(_ recording: RecordingDocument, depth: Int, parent: UUID? = nil) {
         id = .recording(recording.id)
-        // A flat list (especially Favorites) has no visible destination folder.
-        memberDropTarget = depth > 0 ? .folder(parent) : nil
+        // Loose recordings and flat search/favorite rows must never move a sibling.
+        memberDropTarget = parent.map(SidebarItem.folder)
         document = recording
         folder = nil
         self.depth = depth
         count = 0
+    }
+}
+
+/// Insets within the row, excluding its shared outer 10 pt margin.
+enum SidebarLayout {
+    static func folderInset(_ depth: Int) -> CGFloat {
+        let level = max(0, depth)
+        if level <= 3 { return 8 + CGFloat(level) * 9 }
+        // Deep hierarchies keep their names legible at the minimum sidebar width.
+        return 35 + 12 * (1 - pow(0.65, CGFloat(level - 3)))
+    }
+
+    static func recordingInset(_ depth: Int) -> CGFloat {
+        depth == 0 ? 8 : folderInset(depth - 1) + 13
     }
 }
 
@@ -48,7 +63,7 @@ enum SidebarDropPosition: Equatable {
 @MainActor
 extension WorkspaceModel {
     /// Both arrow-key navigation and the rendered list consume the same visible order.
-    func sidebarRows(collapsed: Set<UUID?>) -> [SidebarRow] {
+    func sidebarRows(collapsed: Set<UUID>) -> [SidebarRow] {
         // Pointer movement, focus, and recorder ticks must not rescan the transcripts.
         if let cached = sidebarCache, cached.collapsed == collapsed { return cached.rows }
         let rows = buildSidebarRows(collapsed: collapsed)
@@ -56,7 +71,7 @@ extension WorkspaceModel {
         return rows
     }
 
-    private func buildSidebarRows(collapsed: Set<UUID?>) -> [SidebarRow] {
+    private func buildSidebarRows(collapsed: Set<UUID>) -> [SidebarRow] {
         let visible = visibleDocuments
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let tree = categoryTree
@@ -86,12 +101,10 @@ extension WorkspaceModel {
                 for child in tree.children(of: node.id).reversed() { stack.append((child, level + 1, false)) }
             }
         }
-        let unfiled = grouped[nil] ?? []
-        if !unfiled.isEmpty || query.isEmpty {
-            rows.append(SidebarRow(folder: nil, depth: 0, count: unfiled.count))
-            if !query.isEmpty || !collapsed.contains(nil) {
-                rows += unfiled.map { SidebarRow($0, depth: 1) }
-            }
+        for (index, document) in (grouped[nil] ?? []).enumerated() {
+            var row = SidebarRow(document, depth: 0)
+            row.startsLooseRecordings = index == 0 && !rows.isEmpty
+            rows.append(row)
         }
         return rows
     }
@@ -102,11 +115,14 @@ extension WorkspaceModel {
         switch (item, target) {
         case (.recording(let id), .favorites):
             return setFavorite(id, true)
+        case (.recording(let id), .root):
+            guard filter != .favorites, documents.first(where: { $0.id == id })?.categoryID != nil else { return false }
+            return moveRecording(id, to: nil)
         case (.recording(let id), .folder(let parent)):
             return moveRecording(id, to: parent)
-        case (.folder(let id?), .root):
+        case (.folder(let id), .root):
             return moveCategory(id, to: nil)
-        case (.folder(let id?), .folder(let other?)):
+        case (.folder(let id), .folder(let other)):
             guard id != other, let folder = categories.first(where: { $0.id == other }) else { return false }
             switch position {
             case .inside: return moveCategory(id, to: other)
@@ -121,11 +137,11 @@ extension WorkspaceModel {
     }
 
     func targetsCurrentParent(_ item: SidebarItem, on target: SidebarItem, position: SidebarDropPosition) -> Bool {
-        guard position == .inside, case .folder(let source?) = item else { return false }
+        guard position == .inside, case .folder(let source) = item else { return false }
         let parent: UUID?
         switch target {
         case .root: parent = nil
-        case .folder(let id?): parent = id
+        case .folder(let id): parent = id
         default: return false
         }
         return categoryTree.children(of: parent).contains { $0.id == source }

@@ -21,52 +21,20 @@ struct WorkspaceView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebar
-                .navigationSplitViewColumnWidth(min: 215, ideal: 258, max: 330)
-        } detail: {
-            VStack(spacing: 0) {
-                if let message = model.errorMessage {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Label(message, systemImage: "exclamationmark.circle").textSelection(.enabled)
-                        Spacer(minLength: 8)
-                        Button(language.text("닫기", "Dismiss")) { model.errorMessage = nil }.buttonStyle(.borderless)
-                    }.font(.system(size: 14)).padding(.horizontal, 20).padding(.vertical, 10)
-                    Divider()
-                }
-                if !model.pendingCloudSaves.isEmpty {
-                    HStack(spacing: 12) {
-                        Label(language.text("API 결과 저장 대기 \(model.pendingCloudSaves.count)개", "\(model.pendingCloudSaves.count) API results awaiting save"), systemImage: "externaldrive.badge.exclamationmark")
-                        Spacer()
-                        Button(language.text("결과 확인", "Review results")) { showingPendingResults = true }
-                    }.font(.system(size: 14)).padding(.horizontal, 20).padding(.vertical, 10)
-                    Divider()
-                }
-                if let message = model.captureInterruption {
-                    HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        Label(language.text("녹음 중단", "Recording interrupted"), systemImage: "exclamationmark.circle").fontWeight(.semibold)
-                        Text(message).foregroundStyle(.secondary).textSelection(.enabled)
-                        Spacer(minLength: 8)
-                        if let id = model.lastRecordedID, showTable || model.selection != id {
-                            Button(language.text("녹음 보기", "View recording")) {
-                                select(id)
-                                model.dismissCaptureInterruption()
-                            }.buttonStyle(.borderless)
-                        }
-                        Button { model.dismissCaptureInterruption() } label: {
-                            Image(systemName: "xmark").fontWeight(.medium)
-                        }.buttonStyle(.plain).accessibilityLabel(language.text("녹음 중단 안내 닫기", "Dismiss recording interruption")).help(language.text("닫기", "Close"))
-                    }
-                    .font(.callout).padding(.horizontal, 20).padding(.vertical, 9)
-                    Divider()
-                }
-                if showTable {
-                    libraryTable
-                } else if let document = model.selectedDocument {
-                    RecordingDetailView(document: document).id(document.id)
-                } else {
-                    welcome
-                }
+        // With a hidden title bar, the split host can extend below the visible
+        // content rect. Constrain both columns to the actual workspace height.
+        GeometryReader { bounds in
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                sidebar
+                    .frame(maxHeight: bounds.size.height)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .background(Color(nsColor: .windowBackgroundColor).opacity(0.84).ignoresSafeArea())
+                    .navigationSplitViewColumnWidth(min: 215, ideal: 258, max: 330)
+            } detail: {
+                detail
+                    .frame(maxHeight: bounds.size.height)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .background(Color(nsColor: .textBackgroundColor).ignoresSafeArea())
             }
         }
         .frame(minWidth: columnVisibility == .detailOnly ? 600 : 830, minHeight: 552)
@@ -99,13 +67,66 @@ struct WorkspaceView: View {
         .modifier(KeyboardFocusScope())
     }
 
+    private var detail: some View {
+        VStack(spacing: 0) {
+            if let message = model.errorMessage {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Label(message, systemImage: "exclamationmark.circle").textSelection(.enabled)
+                    Spacer(minLength: 8)
+                    Button(language.text("닫기", "Dismiss")) { model.errorMessage = nil }.buttonStyle(.borderless)
+                }.font(.system(size: 14)).padding(.horizontal, 20).padding(.vertical, 10)
+                Divider()
+            }
+            if !model.pendingCloudSaves.isEmpty {
+                HStack(spacing: 12) {
+                    Label(language.text("API 결과 저장 대기 \(model.pendingCloudSaves.count)개", "\(model.pendingCloudSaves.count) API results awaiting save"), systemImage: "externaldrive.badge.exclamationmark")
+                    Spacer()
+                    Button(language.text("결과 확인", "Review results")) { showingPendingResults = true }
+                }.font(.system(size: 14)).padding(.horizontal, 20).padding(.vertical, 10)
+                Divider()
+            }
+            if let message = model.captureInterruption {
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Label(language.text("녹음 중단", "Recording interrupted"), systemImage: "exclamationmark.circle").fontWeight(.semibold)
+                    Text(message).foregroundStyle(.secondary).textSelection(.enabled)
+                    Spacer(minLength: 8)
+                    if let id = model.lastRecordedID, showTable || model.selection != id {
+                        Button(language.text("녹음 보기", "View recording")) {
+                            select(id)
+                            model.dismissCaptureInterruption()
+                        }.buttonStyle(.borderless)
+                    }
+                    Button { model.dismissCaptureInterruption() } label: {
+                        Image(systemName: "xmark").fontWeight(.medium)
+                    }.buttonStyle(.plain).accessibilityLabel(language.text("녹음 중단 안내 닫기", "Dismiss recording interruption")).help(language.text("닫기", "Close"))
+                }
+                .font(.callout).padding(.horizontal, 20).padding(.vertical, 9)
+                Divider()
+            }
+            if showTable {
+                libraryTable
+            } else if let document = model.selectedDocument {
+                RecordingDetailView(document: document).id(document.id)
+            } else {
+                welcome
+            }
+        }
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 7) {
                 SidebarRecorderWidget(action: recordingAction, showRecording: { if let id = model.recordingID { select(id) } })
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass").fontWeight(.medium).foregroundStyle(.secondary)
-                    TextField(language.text("녹음 검색", "Search recordings"), text: $model.search).textFieldStyle(.plain)
+                    TextField("", text: $model.search).textFieldStyle(.plain)
+                        .overlay(alignment: .leading) {
+                            if model.search.isEmpty && !searching {
+                                Text(language.text("녹음 검색", "Search recordings"))
+                                    .foregroundStyle(Color.primary.opacity(0.65))
+                                    .lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
                         .focused($searching).accessibilityLabel(language.text("녹음, 전사, 메모 검색", "Search recordings, transcripts and notes"))
                     if !model.search.isEmpty {
                         Button { model.search = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -115,11 +136,18 @@ struct WorkspaceView: View {
                             Text("⌘K").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                         }.buttonStyle(.plain).accessibilityLabel(language.text("전체 녹음 검색 열기", "Open library search"))
                     }
-                }.font(SiftTypography.sidebar).padding(.horizontal, 9).frame(height: 28)
-                    .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
-            }.padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 14)
+                }.font(SiftTypography.sidebar).padding(.horizontal, 9).frame(height: 30)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            }.padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 10)
             LibrarySidebar(showTable: $showTable, select: select, rename: beginRename, delete: { deleteTarget = $0 })
                 .frame(maxHeight: .infinity, alignment: .top)
+            if model.importingAudio {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(language.text("오디오 가져오는 중…", "Importing audio…"))
+                }.font(.callout).foregroundStyle(.secondary)
+                    .padding(.horizontal, 18).padding(.vertical, 6)
+            }
             if let id = model.recordingID, id != model.selection || showTable {
                 Button {
                     select(id)
@@ -138,13 +166,14 @@ struct WorkspaceView: View {
                     .padding(.horizontal, 16).frame(height: 38).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(.secondary)
         }
+        .padding(.bottom, 8)
     }
 
     private var libraryTable: some View {
         Table(tableDocuments, selection: recordingSelection) {
             TableColumn(language.text("제목", "Title")) { Text($0.title).lineLimit(1) }
             TableColumn(language.text("카테고리", "Category")) { document in
-                Text(document.categoryID.map(model.folderPath) ?? language.text("미분류", "Uncategorized"))
+                Text(document.categoryID.map(model.folderPath) ?? "")
                     .foregroundStyle(.secondary).lineLimit(1)
             }.width(min: 100, ideal: 140, max: 180)
             TableColumn(language.text("태그", "Tags")) { Text($0.tags.map { "#" + $0 }.joined(separator: " ")).lineLimit(1).foregroundStyle(.secondary) }
@@ -199,6 +228,7 @@ struct WorkspaceView: View {
                 Button(model.startingRecording ? model.recordingActionTitle : model.startRecordingLabel, action: recordingAction).buttonStyle(.bordered)
                     .disabled(model.stoppingRecording)
                 Button(language.text("오디오 가져오기…", "Import audio…")) { model.importAudio() }.buttonStyle(.link)
+                    .disabled(model.importingAudio)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(nsColor: .textBackgroundColor))
     }

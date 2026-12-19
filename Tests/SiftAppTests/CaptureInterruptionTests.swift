@@ -7,6 +7,25 @@ import XCTest
 
 @MainActor
 final class CaptureInterruptionTests: XCTestCase {
+    func testSyntheticCaptureProtectsSleepOnlyWhileActivelyRecording() async throws {
+        let recording = RecordingDocument(title: "Capture activity", status: .recording)
+        let (workspace, store) = try workspace(for: recording)
+        let previous = WorkspaceModel.hasActiveWork
+        defer { WorkspaceModel.hasActiveWork = previous; workspace.releaseRecordingActivity() }
+        workspace.recordingID = recording.id
+        let pipeline = CaptureAudioIO(directory: try store.directory(for: recording.id), source: .microphone,
+                                      onLevel: { _ in }, onFailure: { XCTFail($0) })
+        _ = try workspace.capture.arm(pipeline)
+        XCTAssertNotNil(workspace.idleSleepActivity)
+        workspace.capture.pause()
+        XCTAssertNil(workspace.idleSleepActivity)
+        XCTAssertEqual(workspace.quitWork, .recording)
+        workspace.capture.resume()
+        XCTAssertNotNil(workspace.idleSleepActivity)
+        await workspace.stopRecording()
+        XCTAssertNil(workspace.idleSleepActivity)
+    }
+
     private func library() throws -> LibraryStore {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }

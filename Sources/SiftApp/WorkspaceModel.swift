@@ -28,8 +28,11 @@ final class WorkspaceModel: ObservableObject {
     private var recordingPreferences: SiftPreferences?
     var localTasks: [UUID: Task<Void, Never>] = [:]
     private(set) var localAI: LocalWorkspaceController!
-    var sidebarCache: (collapsed: Set<UUID?>, rows: [SidebarRow])?
-    @Published var documents: [RecordingDocument] = [] { didSet { sidebarCache = nil } }
+    var sidebarCache: (collapsed: Set<UUID>, rows: [SidebarRow])?
+    private var textMatches: [UUID: Bool] = [:]
+    @Published var documents: [RecordingDocument] = [] {
+        didSet { sidebarCache = nil; textMatches = [:] }
+    }
     @Published var categories: [RecordingCategory] = [] {
         didSet { categoryTree = CategoryTree(categories); sidebarCache = nil }
     }
@@ -37,7 +40,7 @@ final class WorkspaceModel: ObservableObject {
     private(set) var documentNavigationID = UUID()
     @Published var selection: UUID? { didSet { if selection != oldValue { documentNavigationID = UUID(); stopPlayback(); transcriptSearch = "" } } }
     @Published var filter: LibraryFilter = .all { didSet { sidebarCache = nil } }
-    @Published var search = "" { didSet { sidebarCache = nil } }
+    @Published var search = "" { didSet { sidebarCache = nil; textMatches = [:] } }
     @Published var transcriptSearch = ""
     @Published var showCommandSearch = false
     @Published var transcriptEditorID: UUID?
@@ -71,9 +74,12 @@ final class WorkspaceModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var activityMessage: String?
     @Published var busyRecordings: Set<UUID> = []
+    @Published var importingAudio = false
     @Published var referenceWork: Set<UUID> = []
     @Published var lastRecordedID: UUID?
-    @Published var recordingID: UUID?
+    @Published var recordingID: UUID? {
+        didSet { if recordingID != oldValue { cancelCheckpoint() } }
+    }
     let playback = PlaybackController()
     var playbackTime: Double { playback.time }
     var isPlaying: Bool { playback.isPlaying }
@@ -123,7 +129,8 @@ final class WorkspaceModel: ObservableObject {
     let capture: CaptureController
     private(set) var store: LibraryStore?
     private var subscriptions: Set<AnyCancellable> = []
-    private var lastCheckpoint: Date = .distantPast
+    private var checkpointTask: Task<Void, Never>?
+    private var lastCaptureAttempt: (id: UUID, time: ContinuousClock.Instant)?
     var pendingCloudID: UUID?
     var cloudTasks: [UUID: Task<Void, Never>] = [:]
     let providerKeyLoader: (CloudProvider) throws -> String?
@@ -187,16 +194,11 @@ final class WorkspaceModel: ObservableObject {
         localAI.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
         capture.$segments.dropFirst().sink { [weak self] segments in
             guard let self, let id = self.recordingID, self.recordingPreferences == nil else { return }
-            self.patch(id: id, persist: Date().timeIntervalSince(self.lastCheckpoint) >= 4) {
-                $0.segments = segments
-                $0.duration = self.capture.elapsed
-            }
+            self.checkpointRecording(id, elapsed: self.capture.elapsed, segments: segments)
         }.store(in: &subscriptions)
         capture.$elapsed.dropFirst().sink { [weak self] elapsed in
             guard let self, let id = self.recordingID else { return }
-            if Date().timeIntervalSince(self.lastCheckpoint) >= 4 {
-                self.patch(id: id) { $0.duration = elapsed }
-            }
+            self.checkpointRecording(id, elapsed: elapsed)
         }.store(in: &subscriptions)
         let failures = captureErrorEvents ?? capture.$errorMessage.eraseToAnyPublisher()
         failures.compactMap { $0 }.sink { [weak self] message in
@@ -207,6 +209,19 @@ final class WorkspaceModel: ObservableObject {
             self.captureInterruption = message
             self.captureAttention(true)
         }.store(in: &subscriptions)
+        // Tie the sleep assertion to the input clock, not the lifetime of a window,
+        // the permission dialog, a paused capture or the pending result on disk.
+        capture.$isRecording.combineLatest(capture.$isPaused)
+            .map { $0 && !$1 }.removeDuplicates()
+            .sink { [weak self] active in
+                guard let self else { return }
+                if active, self.recordingID != nil, self.idleSleepActivity == nil {
+                    self.idleSleepActivity = ProcessInfo.processInfo.beginActivity(
+                        options: [.userInitiated, .idleSystemSleepDisabled], reason: "Sift recording")
+                } else if !active {
+                    self.releaseRecordingActivity()
+                }
+            }.store(in: &subscriptions)
         capture.$isRecording.removeDuplicates().dropFirst().sink { [weak self] active in
             guard let self, let id = self.recordingID else { return }
             if active {
@@ -269,7 +284,13 @@ final class WorkspaceModel: ObservableObject {
             case .category: inFilter = document.categoryID.map { subtree?.contains($0) == true } ?? false
             }
             guard inFilter else { return false }
-            return query.isEmpty || document.categoryID.map(matchingFolders.contains) == true || ([document.title, document.notes, document.summary] + document.tags + document.displaySegments.map(\.text)).contains { $0.localizedStandardContains(query) }
+            if query.isEmpty || document.categoryID.map(matchingFolders.contains) == true { return true }
+            if let match = textMatches[document.id] { return match }
+            let match = ([document.title, document.notes, document.summary] + document.tags)
+                .contains { $0.localizedStandardContains(query) }
+                || document.displaySegments.contains { $0.text.localizedStandardContains(query) }
+            textMatches[document.id] = match
+            return match
         }.sorted { $0.createdAt > $1.createdAt }
     }
 
@@ -310,6 +331,8 @@ final class WorkspaceModel: ObservableObject {
         guard let index = documents.firstIndex(where: { $0.id == id }) else { return false }
         var current = documents[index]
         if persist {
+            // An explicit edit/final save already commits the current live buffer.
+            if id == recordingID { cancelCheckpoint() }
             do {
                 if let store {
                     // Only commit the fields this mutation owns against the latest stored revision.
@@ -322,7 +345,6 @@ final class WorkspaceModel: ObservableObject {
                         try mutate(&persisted)
                     }
                 }
-                lastCheckpoint = Date()
             }
             catch {
                 if id != recordingID && ((error as? LibraryError) == .missingRecording || (error as? POSIXError)?.code == .ENOENT) {
@@ -340,6 +362,64 @@ final class WorkspaceModel: ObservableObject {
         documents[index] = current
         scheduleSearchIndexUpdate(id: id)
         return true
+    }
+
+    private func cancelCheckpoint() {
+        checkpointTask?.cancel()
+        checkpointTask = nil
+    }
+
+    /// Keep the preview current even if a disk write is slow or fails. A single
+    /// writer owns the retry interval, independent of edits to other documents.
+    @discardableResult
+    func checkpointRecording(_ id: UUID, elapsed: TimeInterval, segments: [TranscriptSegment]? = nil,
+                             now: ContinuousClock.Instant = .now) -> Task<Void, Never>? {
+        guard recordingID == id, pendingRecordingResult == nil,
+              let index = documents.firstIndex(where: { $0.id == id }) else { return nil }
+        let due = lastCaptureAttempt.map { $0.id != id || now - $0.time >= .seconds(4) } ?? true
+        let shouldWrite = due && checkpointTask == nil
+        guard shouldWrite || segments != nil else { return nil }
+        var current = documents[index]
+        current.duration = max(current.duration, elapsed)
+        current.updatedAt = Date()
+        if let segments { current.segments = segments }
+        updateLiveRow(current, at: index, textChanged: segments != nil)
+        guard shouldWrite, let store else { return nil }
+        lastCaptureAttempt = (id, now)
+        let snapshot = CaptureCheckpoint(id: id, duration: current.duration, segments: current.segments)
+        let task = Task(priority: .utility) { [weak self] in
+            do {
+                try await snapshot.save(in: store)
+            } catch is CancellationError {
+                // An explicit edit or the final recording result superseded this checkpoint.
+            } catch {
+                if !Task.isCancelled, let self, self.recordingID == id {
+                    self.errorMessage = self.preferences.interfaceLanguage.text("저장하지 못했습니다: ", "Could not save: ")
+                        + error.localizedDescription
+                }
+            }
+            if !Task.isCancelled { self?.checkpointTask = nil }
+        }
+        checkpointTask = task
+        return task
+    }
+
+    private func updateLiveRow(_ document: RecordingDocument, at index: Int, textChanged: Bool) {
+        // A partial transcript can change one search result, never another
+        // recording's match or the order of the unfiltered outline.
+        var rows = sidebarCache
+        let matches = textMatches
+        documents[index] = document
+        textMatches = matches
+        if textChanged {
+            textMatches[document.id] = nil
+            scheduleSearchIndexUpdate(id: document.id)
+            if !search.isEmpty { return }
+        }
+        if let position = rows?.rows.firstIndex(where: { $0.id == .recording(document.id) }) {
+            rows?.rows[position].document = document
+        }
+        sidebarCache = rows
     }
 
     func startRecording(title: String) async {
@@ -383,9 +463,8 @@ final class WorkspaceModel: ObservableObject {
             let id = document.id
             capture.onPCMChunk = localAI.begin(id: id, modelID: selectedLocalModel?.id, language: frozen.language.inferenceCode, source: frozen.captureSource) { [weak self] rows in
                 guard let self, self.recordingID == id else { return }
-                self.patch(id: id, persist: Date().timeIntervalSince(self.lastCheckpoint) >= 4) { $0.segments = rows }
+                self.checkpointRecording(id, elapsed: self.capture.elapsed, segments: rows)
             }
-            idleSleepActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Sift recording")
             let directory = try store.directory(for: document.id)
             requestedCapture = true
             try await capture.start(directory: directory, source: frozen.captureSource, language: frozen.language.inferenceCode, liveCaptions: false)
@@ -441,6 +520,8 @@ final class WorkspaceModel: ObservableObject {
     @discardableResult
     func finishRecording(assets: [AudioAsset], duration: TimeInterval, segments: [TranscriptSegment], failure: String?) -> Bool {
         guard let id = recordingID else { return false }
+        // Inputs have stopped. A pending disk retry still guards quit, but must not keep the Mac awake.
+        releaseRecordingActivity()
         pendingRecordingResult = PendingRecordingResult(assets: assets, duration: duration, segments: segments, failure: failure)
         activityMessage = nil
         let saved = patch(id: id) {
@@ -461,7 +542,6 @@ final class WorkspaceModel: ObservableObject {
         let finalizeFrom = recordingFinalizationStart
         recordingFinalizationStart = nil
         recordingPreferences = nil
-        releaseRecordingActivity()
         pendingRecordingResult = nil
         recordingNeedsSave = false
         recordingID = nil
@@ -526,42 +606,6 @@ final class WorkspaceModel: ObservableObject {
                         : "이전 전사·요약 작업이 중단되었습니다. 원본과 기존 전사는 보관되어 있으며 자동으로 다시 전송하지 않습니다."
                 }
             } catch { errorMessage = "중단된 녹음 복구: \(error.localizedDescription)" }
-        }
-    }
-
-    func importAudio() {
-        guard transcriptEditorID == nil else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.audio]
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url, let store else { return }
-        Task {
-            var createdID: UUID?
-            do {
-                let asset = AVURLAsset(url: url)
-                let duration = try await asset.load(.duration).seconds
-                guard duration.isFinite, duration > 0 else { throw SiftUIError.message(preferences.interfaceLanguage.text("읽을 수 있는 오디오가 아닙니다.", "This audio file could not be read.")) }
-                var document = RecordingDocument(title: url.deletingPathExtension().lastPathComponent)
-                document.duration = duration
-                document.status = .ready
-                document.modelID = selectedLocalModel?.id ?? ""
-                document.language = preferences.language.inferenceCode
-                if case .category(let categoryID) = filter { document.categoryID = categoryID }
-                let directory = try store.directory(for: document.id)
-                createdID = document.id
-                let ext = url.pathExtension.isEmpty ? "audio" : url.pathExtension.lowercased()
-                let filename = "original.\(ext)"
-                try FileManager.default.copyItem(at: url, to: directory.appendingPathComponent(filename))
-                document.audioFiles = [AudioAsset(relativePath: filename, source: .imported, duration: duration)]
-                try store.save(document)
-                documents.insert(document, at: 0)
-                scheduleSearchIndexUpdate(id: document.id)
-                selection = document.id
-                filter = .all
-            } catch {
-                if let createdID { try? store.delete(id: createdID) }
-                errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage)
-            }
         }
     }
 

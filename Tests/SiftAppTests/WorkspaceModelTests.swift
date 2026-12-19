@@ -21,6 +21,202 @@ extension XCTestCase {
 
 @MainActor
 final class WorkspaceModelTests: XCTestCase {
+    func testImportTracksWorkCopiesOffMainAndRespectsNavigation() async throws {
+        let original = RecordingDocument(title: "Lecture")
+        let other = RecordingDocument(title: "Planning")
+        let (model, store) = try workspace(for: original, additional: [other])
+        let source = store.rootURL.appendingPathComponent("과제 설명.caf")
+        try writeHalfSecondTone(to: source)
+        let data = try Data(contentsOf: source)
+        let folder = RecordingCategory(name: "26수업")
+        model.categories = [folder]
+        model.filter = .category(folder.id)
+        let task = try XCTUnwrap(model.importAudio(from: source) { source, destination in
+            XCTAssertFalse(Thread.isMainThread)
+            try FileManager.default.copyItem(at: source, to: destination)
+        })
+        XCTAssertEqual(model.quitWork, .otherWork)
+        XCTAssertTrue(model.importingAudio)
+        XCTAssertNil(model.importAudio(from: source))
+        model.filter = .all
+        model.selection = other.id
+        model.tab = .notes
+        await task.value
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.selection, other.id)
+        XCTAssertEqual(model.tab, .notes)
+        XCTAssertFalse(model.importingAudio)
+        XCTAssertEqual(model.quitWork, .idle)
+        let saved = try XCTUnwrap(try store.list().first { $0.title == "과제 설명" })
+        XCTAssertEqual(saved.categoryID, folder.id)
+        XCTAssertEqual(saved.duration, 0.5, accuracy: 0.001)
+        let audio = try XCTUnwrap(saved.audioFiles.first)
+        XCTAssertEqual(audio.source, .imported)
+        XCTAssertEqual(try Data(contentsOf: store.audioURL(recordingID: saved.id, asset: audio)), data)
+        XCTAssertEqual(try Data(contentsOf: source), data)
+    }
+
+    func testImportReconcilesRemovedFolderAndRevealsSuccessfulDocument() async throws {
+        let (model, store) = try workspace(for: RecordingDocument(title: "Planning"))
+        let source = store.rootURL.appendingPathComponent("Study.caf")
+        try writeHalfSecondTone(to: source)
+        let folder = RecordingCategory(name: "26수업")
+        model.categories = [folder]
+        model.filter = .category(folder.id)
+        model.search = "Planning"
+        model.tab = .notes
+        let task = try XCTUnwrap(model.importAudio(from: source))
+        model.categories = []
+        await task.value
+        XCTAssertEqual(model.tab, .transcript)
+        XCTAssertEqual(model.filter, .all)
+        XCTAssertTrue(model.search.isEmpty)
+        let selected = try XCTUnwrap(model.selectedDocument)
+        XCTAssertEqual(selected.title, "Study")
+        XCTAssertNil(try store.load(id: selected.id).categoryID)
+        XCTAssertEqual(model.quitWork, .idle)
+    }
+
+    func testCancelledImportReleasesQuitGuardAndLeavesSourceAlone() async throws {
+        let original = RecordingDocument(title: "Lecture")
+        let (model, store) = try workspace(for: original)
+        let source = store.rootURL.appendingPathComponent("Cancelled.caf")
+        try writeHalfSecondTone(to: source)
+        let bytes = try Data(contentsOf: source)
+        let task = try XCTUnwrap(model.importAudio(from: source))
+        task.cancel()
+        await task.value
+        XCTAssertEqual(model.quitWork, .idle)
+        XCTAssertFalse(model.importingAudio)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(try store.list().map(\.id), [original.id])
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+
+    func testImportFailureRemovesOnlyItsOwnPartialFiles() async throws {
+        let original = RecordingDocument(title: "Lecture")
+        let (model, store) = try workspace(for: original)
+        let source = store.rootURL.appendingPathComponent("Study.caf")
+        try writeHalfSecondTone(to: source)
+        let data = try Data(contentsOf: source)
+        let task = try XCTUnwrap(model.importAudio(from: source) { _, destination in
+            try Data([0, 1, 2]).write(to: destination)
+            throw CocoaError(.fileWriteOutOfSpace)
+        })
+        await task.value
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.quitWork, .idle)
+        XCTAssertFalse(model.importingAudio)
+        XCTAssertEqual(model.selection, original.id)
+        let directory = store.rootURL.appendingPathComponent("recordings")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [original.id.uuidString])
+        XCTAssertEqual(try Data(contentsOf: source), data)
+    }
+
+    func testLiveSnapshotUpdatesCachedRowAndSearchWithoutPersistingEveryPartial() async throws {
+        let recording = RecordingDocument(title: "Lecture", status: .recording)
+        let other = RecordingDocument(title: "Planning")
+        let (model, store) = try workspace(for: recording, additional: [other])
+        let caption = TranscriptSegment(start: 0, end: 1, text: "첫 번째 탐색", origin: .live)
+        model.recordingID = recording.id
+        _ = model.sidebarRows(collapsed: [])
+        let first = ContinuousClock.now
+        await model.checkpointRecording(recording.id, elapsed: 1, now: first)?.value
+        XCTAssertNotNil(model.sidebarCache)
+        model.checkpointRecording(recording.id, elapsed: 2, segments: [caption], now: first + .seconds(1))
+        let cached = model.sidebarCache?.rows.first { $0.id == .recording(recording.id) }
+        XCTAssertEqual(cached?.document?.segments, [caption])
+        XCTAssertTrue(try store.load(id: recording.id).segments.isEmpty)
+        model.search = "탐색"
+        XCTAssertEqual(model.sidebarRows(collapsed: []).compactMap(\.document).map(\.id), [recording.id])
+        model.checkpointRecording(recording.id, elapsed: 3, segments: [], now: first + .seconds(2))
+        XCTAssertTrue(model.sidebarRows(collapsed: []).isEmpty)
+        model.checkpointRecording(recording.id, elapsed: 4, segments: [caption], now: first + .seconds(3))
+        XCTAssertEqual(model.sidebarRows(collapsed: []).first?.document?.segments, [caption])
+    }
+
+    func testQueuedCheckpointCannotOverwriteFinalOrNewerEdits() async throws {
+        let recording = RecordingDocument(title: "Lecture", status: .recording)
+        let (model, store) = try workspace(for: recording)
+        model.recordingID = recording.id
+        let first = ContinuousClock.now
+        let partial = TranscriptSegment(start: 0, end: 1, text: "Early", origin: .live)
+        let later = TranscriptSegment(start: 0, end: 2, text: "Later", origin: .live)
+        let task = try XCTUnwrap(model.checkpointRecording(recording.id, elapsed: 1, segments: [partial], now: first))
+        model.checkpointRecording(recording.id, elapsed: 2, segments: [later], now: first + .seconds(1))
+        XCTAssertTrue(model.patch(id: recording.id) { $0.notes = "Edited in parallel" })
+        await task.value
+        XCTAssertEqual(try store.load(id: recording.id).segments, [later])
+        let pending = try XCTUnwrap(model.checkpointRecording(recording.id, elapsed: 5, now: first + .seconds(4)))
+        let final = TranscriptSegment(start: 0, end: 6, text: "Final", origin: .live)
+        XCTAssertTrue(model.finishRecording(assets: [], duration: 6, segments: [final], failure: nil))
+        await pending.value
+        let saved = try store.load(id: recording.id)
+        XCTAssertEqual(saved.notes, "Edited in parallel")
+        XCTAssertEqual(saved.segments, [final])
+        XCTAssertEqual(saved.status, .ready)
+        XCTAssertEqual(saved.duration, 6)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testLateCheckpointOnlyChangesLiveFieldsAndRejectsClosedRecording() async throws {
+        let recording = RecordingDocument(title: "Lecture", status: .recording)
+        let (_, store) = try workspace(for: recording)
+        let caption = TranscriptSegment(start: 0, end: 4, text: "설명", origin: .live)
+        let snapshot = CaptureCheckpoint(id: recording.id, duration: 4, segments: [caption])
+        try store.update(id: recording.id) {
+            $0.notes = "Unsummarized"
+            $0.title = "Custom name"
+            $0.titleEditedByUser = true
+        }
+        try await snapshot.save(in: store)
+        let live = try store.load(id: recording.id)
+        XCTAssertEqual(live.segments, [caption])
+        XCTAssertEqual(live.title, "Custom name")
+        XCTAssertEqual(live.notes, "Unsummarized")
+        let closed = try store.update(id: recording.id) { $0.status = .ready; $0.duration = 7; $0.segments = [] }
+        do {
+            try await snapshot.save(in: store)
+            XCTFail("A closed recording must reject a superseded checkpoint")
+        } catch is CancellationError {}
+        XCTAssertEqual(try store.load(id: recording.id), closed)
+    }
+
+    func testCaptureCheckpointsAreIsolatedAndKeepLatestCaptionsDuringDiskFailure() async throws {
+        let recording = RecordingDocument(title: "Lecture", status: .recording)
+        let other = RecordingDocument(title: "Planning", status: .recording)
+        let (model, store) = try workspace(for: recording, additional: [other])
+        model.recordingID = recording.id
+        let first = ContinuousClock.now
+        await model.checkpointRecording(recording.id, elapsed: 1, now: first)?.value
+        XCTAssertEqual(try store.load(id: recording.id).duration, 1)
+        XCTAssertTrue(model.patch(id: other.id) { $0.notes = "Unrelated" })
+        await model.checkpointRecording(recording.id, elapsed: 5, now: first + .seconds(4))?.value
+        XCTAssertEqual(try store.load(id: recording.id).duration, 5)
+
+        let manifest = try store.directory(for: recording.id).appendingPathComponent("recording.json")
+        let existing = try Data(contentsOf: manifest)
+        try Data("unavailable".utf8).write(to: manifest, options: .atomic)
+        let tail = TranscriptSegment(start: 7, end: 8, text: "Still available", origin: .live)
+        await model.checkpointRecording(recording.id, elapsed: 9, segments: [tail], now: first + .seconds(8))?.value
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.documents.first { $0.id == recording.id }?.segments, [tail])
+        model.errorMessage = nil
+        for tick in 1...15 {
+            model.checkpointRecording(recording.id, elapsed: 9 + Double(tick) / 4,
+                                      now: first + .seconds(8) + .milliseconds(tick * 250))
+        }
+        XCTAssertNil(model.errorMessage, "No retry storm while the file is still inaccessible")
+        try existing.write(to: manifest, options: .atomic)
+        await model.checkpointRecording(recording.id, elapsed: 13, now: first + .seconds(12))?.value
+        let saved = try store.load(id: recording.id)
+        XCTAssertEqual(saved.segments, [tail])
+        XCTAssertEqual(saved.duration, 13)
+        model.recordingID = other.id
+        await model.checkpointRecording(other.id, elapsed: 1, now: first + .seconds(13))?.value
+        XCTAssertEqual(try store.load(id: other.id).duration, 1)
+    }
+
     func testTranscriptSearchResetsOnlyWhenSelectedRecordingChanges() async throws {
         let first = RecordingDocument(title: "First")
         let second = RecordingDocument(title: "Second")
@@ -270,9 +466,13 @@ final class WorkspaceModelTests: XCTestCase {
         let manifest = try store.directory(for: document.id).appendingPathComponent("recording.json")
         try Data("temporarily unreadable".utf8).write(to: manifest, options: .atomic)
 
+        model.idleSleepActivity = ProcessInfo.processInfo.beginActivity(options: .background, reason: "Sift test fixture")
+        defer { model.releaseRecordingActivity() }
         let saved = model.finishRecording(assets: [asset], duration: 0.5, segments: [checkpoint, tail], failure: nil)
 
         XCTAssertFalse(saved)
+        XCTAssertNil(model.idleSleepActivity, "Stopped capture must release its activity even while awaiting a disk retry")
+        XCTAssertEqual(model.quitWork, .recording)
         XCTAssertEqual(model.recordingID, document.id)
         XCTAssertTrue(model.recordingNeedsSave)
         XCTAssertTrue(WorkspaceModel.hasActiveWork)

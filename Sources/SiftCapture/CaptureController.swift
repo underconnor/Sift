@@ -32,7 +32,7 @@ public final class CaptureController: ObservableObject {
     private var usesSystemTap = false
     private var stream: SCStream?
     private var streamStarted = false
-    private var timer: Timer?
+    private(set) var timer: Timer?
     private let microphoneAuthorization: MicrophoneAuthorization
 
     private let makeSystemTap: () -> SystemAudioTap
@@ -158,28 +158,42 @@ public final class CaptureController: ObservableObject {
     /// Begin the shared clock after the selected input producers are ready.
     func arm(_ pipeline: CaptureAudioIO) throws -> Double {
         let startTime = try pipeline.arm()
-        let token = generation
         skipsMix = false
         io = pipeline
         usesSystemTap = pipeline.source == .system || pipeline.source == .mixed
         elapsed = 0
         isPaused = false
         isRecording = true
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+        startElapsedTimer()
+        return startTime
+    }
+
+    private func startElapsedTimer() {
+        guard timer == nil else { return }
+        let token = generation
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
-                guard let self, self.isRecording, !self.isPaused, self.generation == token, let io = self.io else { return }
+                guard let self, self.isRecording, !self.isPaused, self.generation == token, let io = self.io else {
+                    timer.invalidate()
+                    return
+                }
                 self.elapsed = io.elapsed(at: CaptureAudioIO.hostTime)
             }
         }
         timer.tolerance = 0.05
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        return startTime
+    }
+
+    private func stopElapsedTimer() {
+        timer?.invalidate()
+        timer = nil
     }
 
     /// Keep input devices attached while excluding paused audio from originals and live recognition.
     public func pause() {
         guard isRecording, !isPaused, let io else { return }
+        stopElapsedTimer()
         elapsed = io.setPaused(true, at: CaptureAudioIO.hostTime)
         isPaused = true
         level = 0
@@ -189,6 +203,7 @@ public final class CaptureController: ObservableObject {
         guard isRecording, isPaused, let io else { return }
         io.setPaused(false, at: CaptureAudioIO.hostTime)
         isPaused = false
+        startElapsedTimer()
     }
 
     /// Fast stop returns the closed originals, skipping unread preview frames and AAC export.
@@ -225,8 +240,7 @@ public final class CaptureController: ObservableObject {
         let cutoff = CaptureAudioIO.hostTime
         io.setCutoff(cutoff)
         elapsed = io.elapsed(at: cutoff)
-        timer?.invalidate()
-        timer = nil
+        stopElapsedTimer()
         isRecording = false
         isPaused = false
         level = 0

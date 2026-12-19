@@ -123,3 +123,8 @@ Demonstrate real local model inference, visible incremental text before stop, im
 - Allow recordings to be dragged into folders or added to favorites. Reorder and nest folders, including 26수업 → 인공지능입문 → recording.
 - Keep icons sparse. Retain a folder glyph to distinguish folders from recording titles.
 - Continue through independent critique, corrections, UI and functional validation. Leave the two-hour continuous recording and energy comparison deferred.
+
+## 0.6.1 — title space and background work
+
+- Remove the persistent unfiled category label. Keep unfiled recordings accessible.
+- Reduce indentation so nested recording titles remain readable. Check padding, backgrounds, and background activity. Continue the correction and verification cycle.

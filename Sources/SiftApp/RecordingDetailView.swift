@@ -24,6 +24,7 @@ struct RecordingDetailView: View {
     @State private var titleDraft = ""
     @State private var notesDraft = ""
     @State private var editingTags = false
+    @State private var tagsBeforeEditing: [String] = []
     @State private var showingSearch = false
     @State private var inspectedEdit: TranscriptSegment?
     @State private var playingSegment: TranscriptSegment?
@@ -33,6 +34,7 @@ struct RecordingDetailView: View {
     private enum TextFocus { case title, notes }
     @FocusState private var textFocus: TextFocus?
     @FocusState private var searchFocused: Bool
+    @FocusState private var tagFieldFocused: Bool
 
     private var canPlayAudio: Bool { model.playbackAllowed && !document.audioFiles.isEmpty }
     private var recording: Bool { model.recordingID == document.id }
@@ -139,8 +141,9 @@ struct RecordingDetailView: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottom) {
                 if !document.audioFiles.isEmpty, !recording {
+                    let segments = document.displaySegments
                     ObservedPlaybackView(playback: model.playback) { player in
-                        playback(player, segments: document.displaySegments)
+                        playback(player, segments: segments)
                     }
                 }
             }
@@ -298,6 +301,9 @@ struct RecordingDetailView: View {
                     Button(language.text("전사 내보내기…", "Export transcript…"), systemImage: "square.and.arrow.up") { model.exportTranscript(document) }
                     Button(language.text("전사 이력…", "Transcript history…"), systemImage: "clock.arrow.circlepath") { showingTranscriptHistory = true }
                         .disabled(document.segments.isEmpty && document.contextualSegments.isEmpty && document.contextualHistory.isEmpty)
+                    if !model.categories.isEmpty || document.categoryID != nil {
+                        RecordingFolderMenu(document: document)
+                    }
                     Button(language.text("원본 폴더 열기", "Open original folder"), systemImage: "folder") { model.revealRecording(document) }
                     Button(language.text("자료 첨부…", "Attach files…"), systemImage: "paperclip") { model.attachReferences() }.disabled(busy)
                     Divider()
@@ -326,57 +332,72 @@ struct RecordingDetailView: View {
                 }
                 Text("·").accessibilityHidden(true)
                 Text(LocalLanguage(rawValue: document.language)?.displayName(in: language) ?? document.language)
+                if folder == nil && visibleTags.isEmpty {
+                    Text("·").accessibilityHidden(true)
+                    tagEditor
+                }
             }.font(.callout).foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                Menu {
-                    Picker(language.text("카테고리", "Category"), selection: Binding<UUID?>(get: { document.categoryID }, set: { value in
-                        model.moveRecording(document.id, to: value)
-                    })) {
-                        Text(language.text("미분류", "Uncategorized")).tag(UUID?.none)
-                        ForEach(model.categoryTree.ordered) { Text(model.folderPath($0.id)).tag(Optional($0.id)) }
-                    }.pickerStyle(.inline)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "folder")
-                        Text(model.categories.first { $0.id == document.categoryID }?.name ?? language.text("미분류", "Uncategorized"))
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down").font(SiftTypography.secondary)
-                    }.padding(.vertical, 4)
-                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).foregroundStyle(.secondary)
-                    .frame(maxWidth: 150, alignment: .leading).fixedSize(horizontal: true, vertical: false)
-                    .help(language.text("카테고리 변경", "Change category"))
-                Button {
-                    tagDraft = DocumentTextWriter.shared.pending[document.id]?.tags ?? document.tags.joined(separator: ", ")
-                    editingTags.toggle()
-                } label: {
-                    HStack(spacing: 5) {
-                        if document.tags.isEmpty {
-                            Label(language.text("태그 추가", "Add tags"), systemImage: "tag")
-                        } else {
-                            ForEach(Array(document.tags.prefix(2).enumerated()), id: \.offset) { _, tag in
-                                Text("#\(tag)").lineLimit(1).truncationMode(.tail)
-                                    .padding(.vertical, 3)
-                            }
-                            if document.tags.count > 2 { Text("+\(document.tags.count - 2)").monospacedDigit() }
-                        }
-                    }.padding(.vertical, 5)
-                }.buttonStyle(.plain).foregroundStyle(.secondary)
-                    .accessibilityLabel(language.text("태그 편집", "Edit tags")).accessibilityValue(document.tags.joined(separator: ", "))
-                    .help(language.text("태그 편집", "Edit tags"))
-                    .popover(isPresented: $editingTags) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(language.text("태그", "Tags")).font(.headline)
-                            TextField(language.text("쉼표로 구분", "Separate with commas"), text: Binding(get: { tagDraft }, set: {
-                                tagDraft = $0
-                                DocumentTextWriter.shared.update(\.tags, to: $0, id: document.id, model: model)
-                            }))
-                                .textFieldStyle(.roundedBorder).onSubmit { editingTags = false }
-                            HStack { Spacer(); Button(language.text("완료", "Done")) { editingTags = false }.keyboardShortcut(.defaultAction) }
-                        }.padding(16).frame(width: 245)
+            if folder != nil || !visibleTags.isEmpty {
+                HStack(spacing: 12) {
+                    if let folder {
+                        Menu {
+                            RecordingFolderDestinations(document: document)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "folder")
+                                Text(folder.name).lineLimit(1)
+                                Image(systemName: "chevron.down").font(SiftTypography.secondary)
+                            }.padding(.vertical, 4)
+                        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).foregroundStyle(.secondary)
+                            .frame(maxWidth: 168, alignment: .leading).fixedSize(horizontal: true, vertical: false)
+                            .help(model.folderPath(folder.id))
                     }
-                Spacer(minLength: 4)
-            }.font(.callout)
-        }.documentColumn().padding(.top, 16).padding(.bottom, 7)
+                    tagEditor
+                    Spacer(minLength: 0)
+                }.font(.callout)
+            }
+        }.documentColumn().padding(.top, 10).padding(.bottom, 6)
+    }
+
+    private var folder: RecordingCategory? {
+        model.categories.first { $0.id == document.categoryID }
+    }
+
+    // Autosaving the first or last tag must not move the popover's anchor mid-edit.
+    private var visibleTags: [String] { editingTags ? tagsBeforeEditing : document.tags }
+
+    private var tagEditor: some View {
+        Button {
+            tagsBeforeEditing = document.tags
+            tagDraft = DocumentTextWriter.shared.pending[document.id]?.tags ?? document.tags.joined(separator: ", ")
+            editingTags = true
+        } label: {
+            HStack(spacing: 5) {
+                if visibleTags.isEmpty {
+                    Label(language.text("태그 추가", "Add tags"), systemImage: "tag")
+                } else {
+                    ForEach(Array(visibleTags.prefix(2).enumerated()), id: \.offset) { _, tag in
+                        Text("#\(tag)").lineLimit(1).truncationMode(.tail)
+                            .padding(.vertical, 3)
+                    }
+                    if visibleTags.count > 2 { Text("+\(visibleTags.count - 2)").monospacedDigit() }
+                }
+            }.padding(.vertical, 5)
+        }.buttonStyle(.plain).foregroundStyle(.secondary)
+            .accessibilityLabel(language.text("태그 편집", "Edit tags")).accessibilityValue(document.tags.joined(separator: ", "))
+            .help(language.text("태그 편집", "Edit tags"))
+            .popover(isPresented: $editingTags) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(language.text("태그", "Tags")).font(.headline)
+                    TextField(language.text("쉼표로 구분", "Separate with commas"), text: Binding(get: { tagDraft }, set: {
+                        tagDraft = $0
+                        DocumentTextWriter.shared.update(\.tags, to: $0, id: document.id, model: model)
+                    }))
+                        .textFieldStyle(.roundedBorder).focused($tagFieldFocused)
+                        .onAppear { tagFieldFocused = true }.onSubmit { editingTags = false }
+                    HStack { Spacer(); Button(language.text("완료", "Done")) { editingTags = false }.keyboardShortcut(.defaultAction) }
+                }.padding(16).frame(width: 245)
+            }
     }
 
     private var recordingBar: some View {
@@ -486,7 +507,7 @@ struct RecordingDetailView: View {
                                 Label(language.text("듣는 중…", "Listening…"), systemImage: "waveform")
                                     .font(SiftTypography.secondary).foregroundStyle(.secondary)
                             }
-                        }.documentColumn().padding(.top, 24).padding(.bottom, recording ? 80 : playerClearance + 28)
+                        }.documentColumn().padding(.top, 18).padding(.bottom, recording ? 80 : playerClearance + 28)
                         .background { ReaderScrollStyle().allowsHitTesting(false).accessibilityHidden(true) }
                         .animation(recording && !reduceMotion ? .easeOut(duration: 0.18) : nil, value: current.map(\.id))
                         .background {

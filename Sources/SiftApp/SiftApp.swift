@@ -16,7 +16,7 @@ struct SiftApp: App {
 
     var body: some Scene {
         let startupSize = NSScreen.main.map { StartupWindow.defaultSize(for: $0.visibleFrame.size) } ?? StartupWindow.preferredSize
-        WindowGroup("Sift", for: WorkspaceWindow.self) { _ in
+        WindowGroup("Sift", id: "sift-library", for: WorkspaceWindow.self) { _ in
             WorkspaceView()
                 .background(StartupWindowAccessor())
                 .environmentObject(workspace)
@@ -44,7 +44,7 @@ struct SiftApp: App {
                     .disabled(workspace.transcriptEditorID != nil)
                 Button(language.text("오디오 가져오기…", "Import Audio…")) { workspace.importAudio() }
                     .keyboardShortcut("i")
-                    .disabled(workspace.transcriptEditorID != nil)
+                    .disabled(workspace.transcriptEditorID != nil || workspace.importingAudio)
             }
             CommandMenu(language.text("녹음", "Recording")) {
                 Button(workspace.recordingID == nil && !workspace.startingRecording ? language.text("녹음 중지", "Stop Recording") : workspace.recordingActionTitle) { Task { await workspace.stopRecording() } }
@@ -79,7 +79,6 @@ final class SiftAppDelegate: NSObject, NSApplicationDelegate {
     private var waitingForQuit = false
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
