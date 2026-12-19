@@ -409,8 +409,9 @@ extension WorkspaceModel {
     func saveGeneratedSummary(_ revision: SummaryRevision, id: UUID, replaceTitle: Bool, navigationID: UUID?) -> Bool {
         // Flush an in-flight title edit before applying the generated title.
         DocumentTextWriter.shared.flush(id, model: self)
+        let canRename = replaceTitle && preferences.autoTitle
         guard DocumentTextWriter.shared.pending[id] == nil,
-              patch(id: id, { $0.applySummary(revision, replaceTitle: replaceTitle) }) else { return false }
+              patch(id: id, { $0.applySummary(revision, replaceTitle: canRename) }) else { return false }
         if selection == id, navigationID == documentNavigationID { tab = .summary }
         return true
     }

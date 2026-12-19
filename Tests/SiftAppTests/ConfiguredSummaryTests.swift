@@ -8,6 +8,26 @@ final class ConfiguredSummaryTests: XCTestCase {
         RecordingDocument(title: name, segments: [.init(start: 0, end: 1, text: name, origin: .live)])
     }
 
+    func testDisablingAutomaticTitlesBeforeDeliveryKeepsTheCurrentTitle() async throws {
+        var doc = recording("Initial title")
+        doc.titleEditedByUser = false
+        let (model, store) = try workspace(for: doc) { "fake" }
+        model.preferences.summaryExecution = .api
+        model.preferences.autoTitle = true
+        model.runAPISummary = { [unowned model] _, _, _ in
+            model.preferences.autoTitle = false
+            return ("Summary", "Suggested", [])
+        }
+        model.generateConfiguredSummary()
+        let task = try XCTUnwrap(model.cloudTasks[doc.id])
+        await task.value
+        await model.cloudUsageRefreshTask?.value
+        let saved = try store.load(id: doc.id)
+        XCTAssertEqual(saved.title, doc.title)
+        XCTAssertEqual(saved.summary, "Summary")
+        XCTAssertEqual(saved.summaryRevisions.last?.generatedTitle, "Suggested")
+    }
+
     func testSummaryPreservesPartialTranscriptWarningAndStatus() async throws {
         var doc = recording("Partial transcript")
         doc.status = .failed

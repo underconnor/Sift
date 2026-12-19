@@ -11,7 +11,7 @@ except ImportError:
     sys.exit("Install Resources/Installer/requirements.txt into the packaging Python environment (SIFT_DMG_PYTHON).")
 
 WINDOW = {
-    "WindowBounds": "{{140, 140}, {564, 324}}",
+    "WindowBounds": "{{140, 140}, {564, 374}}",
     "ShowToolbar": False,
     "ShowSidebar": False,
     "ContainerShowSidebar": False,
@@ -24,6 +24,10 @@ WINDOW = {
 ICONS = {
     "viewOptionsVersion": 1,
     "backgroundType": 2,
+    # Finder ignores the entire icon view plist if the RGB defaults are absent.
+    "backgroundColorRed": 1.0,
+    "backgroundColorGreen": 1.0,
+    "backgroundColorBlue": 1.0,
     "arrangeBy": "none",
     "labelOnBottom": True,
     "iconSize": 96.0,
@@ -71,7 +75,7 @@ def verify_layout(mount):
             sys.exit("Invalid Finder window, icon locations or background reference on the mounted image.")
     if os.readlink(mount / "Applications") != "/Applications" or not (mount / "Sift.app").is_dir():
         sys.exit("Missing installer items on the mounted image.")
-    print("Verified 564 × 324 Finder icon view, both installation items and the embedded background alias.")
+    print("Verified 564 × 374 Finder icon view, both installation items and the embedded background alias.")
 
 
 if __name__ == "__main__":

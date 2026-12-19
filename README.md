@@ -4,7 +4,7 @@
 
 Sift는 마이크와 시스템 오디오를 녹음하면서 한국어·영어 전사를 표시하는 독립적인 SwiftUI 앱입니다. 녹음, 전사, 자료, 메모와 요약을 하나의 문서로 보관합니다. Vibe 소스나 리소스를 사용하지 않습니다.
 
-**[Mac용 Sift 다운로드](https://github.com/underconnor/Sift/releases/download/v0.5.0/Sift-0.5.0-10-arm64.dmg)** · [앱 소개](https://underconnor.github.io/Sift/) · [0.5.0 변경점과 검증](docs/release-0.5.0.md)
+**[Mac용 Sift 다운로드](https://github.com/underconnor/Sift/releases/download/v0.5.1/Sift-0.5.1-11-arm64.dmg)** · [앱 소개](https://underconnor.github.io/Sift/) · [0.5.1 변경점과 검증](docs/release-0.5.1.md)
 
 Apple Silicon과 macOS 14 이상에서 실행합니다. DMG를 열고 Sift를 응용 프로그램 폴더로 드래그하세요. 마이크와 시스템 오디오 권한은 별도입니다. 로컬 화자 분리에는 macOS 15 이상이 필요합니다.
 
@@ -31,7 +31,7 @@ open build/Sift.app
 5. 녹음 중에도 검색·메모·자료 첨부와 다른 문서 열기가 가능합니다. 녹음 문서에서 **일시정지**와 **이어서 녹음**을 누르면 같은 문서에 이어서 저장합니다. 멈춘 시간과 소리는 저장에서 빠집니다. 일시정지 중에도 입력 장치는 연결돼 있어 macOS의 마이크 표시가 남을 수 있습니다. 중지하면 남은 전사와 원본을 저장합니다.
 6. **설정 → 요약**에서 이 Mac 또는 API를 선택하고 **요약 생성**을 누릅니다. 이 Mac을 선택하면 로컬 요약 모델을 먼저 설치합니다. 자동 요약은 기본적으로 꺼져 있습니다. 자동 요약을 켜면 다음 녹음부터 종료 후 전사가 준비됐을 때 요약합니다. **더 간결하게** 또는 **더 구체적으로**를 누르면 전사를 다시 읽고 새 버전을 만듭니다. 시계 버튼으로 이전 버전을 확인할 수 있습니다. 직접 수정한 제목은 유지합니다.
 
-기본 빌드는 로컬 개발용 ad-hoc 서명을 씁니다. Developer ID를 이용한 [서명 및 배포 이미지 생성 방법](docs/release-0.5.0.md#packaging)은 별도입니다. **Sift 정보**와 **설정 → Sift 정보**에서 버전, 개발자 및 라이선스를 확인할 수 있습니다.
+기본 빌드는 로컬 개발용 ad-hoc 서명을 씁니다. Developer ID를 이용한 [서명 및 배포 이미지 생성 방법](docs/release-0.5.1.md#packaging)은 별도입니다. **Sift 정보**와 **설정 → Sift 정보**에서 버전, 개발자 및 라이선스를 확인할 수 있습니다.
 
 ## 로컬 모델
 

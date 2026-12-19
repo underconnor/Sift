@@ -3,7 +3,7 @@
 import AppKit
 
 let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-let canvas = NSSize(width: 564, height: 324)
+let canvas = NSSize(width: 564, height: 374)
 
 func color(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
     NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
@@ -32,17 +32,17 @@ func drawBackground() {
         path.curve(to: NSPoint(x: 568, y: 105 + t * 112),
                    controlPoint1: NSPoint(x: 411, y: 179 + t * 47),
                    controlPoint2: NSPoint(x: 478, y: 138 + t * 91))
-        path.line(to: NSPoint(x: 568, y: 328))
-        path.line(to: NSPoint(x: -4, y: 328))
+        path.line(to: NSPoint(x: 568, y: 378))
+        path.line(to: NSPoint(x: -4, y: 378))
         path.close()
         color(0x5D777D, 0.055).setFill()
         path.fill()
     }
-    // Feather the tape into blue-black ink at the bottom; the file labels sit near the midpoint.
-    let labelGround = color(0x647980)
-    let ink = NSGradient(colors: [color(0x576C74, 0), labelGround, labelGround, color(0x193A4A, 0.87)],
-                         atLocations: [0, 0.38, 0.60, 1], colorSpace: .sRGB)!
-    ink.draw(from: NSPoint(x: 0, y: 174), to: NSPoint(x: 0, y: 324), options: [.drawsAfterEndingLocation])
+    // Leave the label strip light enough for Finder’s black labels in dark appearance.
+    let labelGround = color(0xCCDCDD)
+    let ink = NSGradient(colors: [color(0x576C74, 0), labelGround, labelGround, color(0x70939B, 0.84)],
+                         atLocations: [0, 0.34, 0.55, 1], colorSpace: .sRGB)!
+    ink.draw(from: NSPoint(x: 0, y: 174), to: NSPoint(x: 0, y: 374), options: [.drawsAfterEndingLocation])
 
     text("Sift 설치", NSPoint(x: 36, y: 23), size: 34, weight: .semibold, ink: color(0x203943))
     text("Sift를 오른쪽 응용 프로그램 폴더로 드래그하세요.", NSPoint(x: 38, y: 77),
@@ -68,7 +68,7 @@ func drawProofIcons() {
     for (x, file, label) in items {
         NSImage(contentsOfFile: file)!.draw(in: NSRect(x: x - 48, y: 138, width: 96, height: 96),
                                             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.white]
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: color(0x1A2832)]
         let size = (label as NSString).size(withAttributes: attributes)
         (label as NSString).draw(at: NSPoint(x: x - size.width / 2, y: 237), withAttributes: attributes)
     }

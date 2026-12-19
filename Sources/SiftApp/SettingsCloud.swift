@@ -31,8 +31,8 @@ private struct ProviderKeys: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsSection(title: language.text("제공업체", "Provider"),
-                            detail: language.text("키를 저장하면 사용할 수 있는 모델을 조회합니다. 녹음 내용을 보낼 때마다 별도로 승인합니다.",
-                                                  "Saving a key fetches model availability. Sending recording content requires separate approval each time.")) {
+                            detail: language.text("키를 저장하면 모델을 조회합니다. API 요약은 버튼을 누르거나 자동 요약을 켠 녹음이 끝나면 전사를 보냅니다. 오디오 전송은 별도로 확인합니다.",
+                                                  "Saving a key fetches models. API summaries send the transcript on click or after recording if automatic summaries are on. Audio uploads require separate confirmation.")) {
                 VStack(spacing: 2) {
                     ForEach(CloudProvider.allCases) { item in
                         SettingsChoice(title: item.displayName, detail: capabilities(item), selected: provider == item) {
@@ -76,7 +76,10 @@ struct ProviderKeyEditor: View {
                 Button(language.text("저장하고 모델 조회", "Save and fetch models"), action: save).disabled(cleanKey.isEmpty)
             }
             HStack(spacing: 10) {
-                if let stored {
+                if needsConnection {
+                    Label(language.text("키 연결 필요", "Key needs reconnecting"), systemImage: "key")
+                        .font(SiftTypography.secondary).foregroundStyle(.secondary)
+                } else if let stored {
                     Label(stored ? language.text("키체인에 저장됨", "Saved in Keychain") : language.text("저장된 키 없음", "No saved key"),
                           systemImage: stored ? "lock" : "key").font(SiftTypography.secondary).foregroundStyle(.secondary)
                 }

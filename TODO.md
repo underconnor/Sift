@@ -121,3 +121,9 @@ The older checklist below records the original preview's evidence. [Current loca
 - [x] Add app and DMG notarization, ticket validation, Gatekeeper checks and a checksum of the stapled image.
 
 [Release evidence and remaining checks](docs/release-0.5.0.md)
+
+## 0.5.1
+
+- [x] Reproduce missing illustration in Finder, restore icon-view defaults and accommodate the visible tab strip.
+- [x] Keep the existing title when automatic naming is disabled before summary delivery.
+- [x] Clarify provider transfer timing and distinguish saved keys from keys requiring a connection.
