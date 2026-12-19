@@ -50,7 +50,7 @@ final class WorkspaceQuitTests: XCTestCase {
         model.stoppingRecording = false
 
         model.selection = document.id
-        model.requestCloud(.summarize)
+        model.requestCloudTranscription()
         await model.cloudUsageRefreshTask?.value
         let cloud = try XCTUnwrap(model.launchCloudAction())
         XCTAssertTrue(model.busyRecordings.isEmpty)

@@ -1,6 +1,6 @@
 # Provider presets and API call limits
 
-Official documentation checked December 3, 2026. Initial providers are OpenAI, Deepgram, and Anthropic. One user-owned Keychain item per provider suffices. The local recording/caption pipeline stays independent. Each cloud action requires approval for its recipient, model and actual payload.
+Official documentation checked December 3, 2026. Initial providers are OpenAI, Deepgram, and Anthropic. One user-owned Keychain item per provider suffices. The local recording/caption pipeline stays independent. The user selects the provider and model in Settings. The per-recording action authorizes the transfer described below.
 
 | Provider | First choices | Standard public USD rates and constraints |
 | --- | --- | --- |
@@ -16,7 +16,9 @@ From 0.4.0 the only configurable limit is a number of inference attempts per lib
 
 The dated rates above describe the legacy estimate fields kept for local usage records. The UI does not require a budget or enforce a dollar amount. Account limits, invoices and credits belong to the provider.
 
-Keys are stored per provider in Keychain. Audio or transcript text is sent only after per-recording approval. Reference text requires its own explicit inclusion. Reference-conditioned transcription is stored separately, and existing user edits and original audio remain available. If a response cannot be saved, the app retains it for a local save retry and warns before discarding it.
+Keys are stored per provider in the macOS login Keychain. Inference reads suppress interaction and restore the previous policy on exit. If a previous signature is no longer trusted, use Connect previous key in Settings or save a replacement. Only explicit settings operations may request Keychain authorization.
+
+Audio transcription has a separate confirmation sheet. Starting with 0.5.0 the provider-labeled summary action sends that recording’s transcript immediately. Enabling API auto-summary changes the recording start label to identify the destination. Starting a recording in that mode authorizes one summary job after local processing. The app checks the current destination and settings before sending. Automatic jobs exclude reference files. Reference text requires its own explicit inclusion. Reference-conditioned transcription is stored separately, and existing user edits and original audio remain available. If a response cannot be saved, the app retains it for a local save retry and warns before discarding it.
 
 The December 3 research used public documentation. On December 13 a separate authorized live check sent a short synthetic transcript to GPT-6 Luna twice. Legacy JSON mode returned HTTP 400 for the input JSON requirement. The new strict object schema returned HTTP 200 with a parsed title and summary. Other services were tested with local fixtures only for this change.
 

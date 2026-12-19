@@ -56,7 +56,14 @@ final class WorkspaceModel: ObservableObject {
     @Published var showRecordingSetup = false
     @Published var showCategorySetup = false
     @Published var showCloudConsent = false
-    let summaryConsentQueue = SummaryConsentQueue()
+    var summaryQueue: [SummaryRequest] = []
+    @Published var summarizing = [UUID: SummaryStyle]()
+    var runAPISummary: (CloudInferenceService, ApprovedCloudRequest, String) async throws -> (summary: String, generatedTitle: String?, warnings: [String]) = { service, job, key in
+        let output = try await service.summarize(recordingID: job.document.id, presetID: job.preset.id,
+            segments: job.document.displaySegments, context: job.context, speakerLanguage: job.speakerLanguage,
+            apiKey: key, style: job.style)
+        return (output.summary, output.generatedTitle, output.warnings)
+    }
     @Published private(set) var captureInterruption: String?
     @Published var errorMessage: String?
     @Published var activityMessage: String?
@@ -77,7 +84,6 @@ final class WorkspaceModel: ObservableObject {
     @Published var source: AudioSource = .microphone
     @Published var liveCaptions = true
     @Published var useReferenceContext = false
-    @Published var pendingCloudAction: CloudAction = .transcribe
     @Published var pendingCloudPresetID = "gpt-transcribe"
     @Published var pendingCloudSaves: [UUID: PendingCloudSave] = [:]
     var pendingCloudTitles: [UUID: String] = [:]
@@ -598,7 +604,7 @@ final class WorkspaceModel: ObservableObject {
                 busyRecordings.remove(id)
                 referenceWork.remove(id)
                 Self.hasActiveWork = recordingID != nil || !busyRecordings.isEmpty || !pendingCloudSaves.isEmpty
-                offerQueuedSummaryConsent()
+                runQueuedSummaries()
             }
             for url in urls {
                 do {

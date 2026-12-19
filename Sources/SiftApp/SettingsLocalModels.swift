@@ -145,18 +145,20 @@ struct SettingsSummary: View {
         else { localModels }
         Divider()
         SettingsSection(title: language.text("요약과 제목", "Summary and title")) {
-            SettingsSwitch(title: language.text("자동 요약 사용", "Enable automatic summaries"), isOn: $model.preferences.autoSummary)
-            SettingsSwitch(title: language.text("녹음 저장 직후 요약", "Summarize when a recording is saved"), isOn: $model.preferences.summaryAfterStop)
-                .disabled(!model.preferences.autoSummary)
+            SettingsSwitch(title: language.text("녹음 후 자동 요약", "Summarize after recording"),
+                detail: model.preferences.summaryExecution == .api
+                    ? language.text("새 녹음이 끝나면 선택한 제공업체에 전사 텍스트만 보냅니다. API 호출 횟수에 포함됩니다.",
+                                    "After each new recording, send only its transcript to the selected provider. Counts toward API usage.")
+                    : language.text("녹음이 끝나고 전사가 정리되면 이 Mac에서 요약합니다.",
+                                    "Generate a local summary as soon as transcription finishes."),
+                isOn: Binding(get: { model.preferences.shouldSummarizeAfterStop }, set: { enabled in
+                    var prefs = model.preferences
+                    prefs.autoSummary = enabled
+                    prefs.summaryAfterStop = true
+                    model.preferences = prefs
+                }))
             SettingsSwitch(title: language.text("요약할 때 제목도 적용", "Use the generated title"),
                            detail: language.text("직접 편집한 제목은 유지합니다.", "Titles you edited are preserved."), isOn: $model.preferences.autoTitle)
-            if model.preferences.shouldSummarizeAfterStop && model.preferences.summaryExecution == .api {
-                Text(language.text("녹음이 끝나면 전사 전송 승인을 요청합니다.", "After recording, Sift asks for approval to send the transcript."))
-                    .font(SiftTypography.secondary).foregroundStyle(.secondary)
-            } else if !model.preferences.shouldSummarizeAfterStop {
-                Text(language.text("녹음 문서에서 ‘요약 생성’을 눌러 직접 실행할 수 있습니다.", "Choose Create summary in a recording to run it manually."))
-                    .font(SiftTypography.secondary).foregroundStyle(.secondary)
-            }
         }
     }
 

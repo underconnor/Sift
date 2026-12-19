@@ -376,6 +376,7 @@ extension LocalWorkspaceController {
 
     private static let englishMessages: [String: String] = [
         "이번 달 API 사용 기록이 저장 용량에 도달해 추가 전송을 중지했습니다.": "API requests are blocked because this month’s usage log has reached its storage limit.",
+        "저장된 키를 사용할 수 없습니다. 설정의 API 연결 및 사용량에서 기존 키를 연결하거나 키를 다시 저장해 주세요.": "Reconnect your previous API key or save a new one in Settings → API & usage.",
         "이번 달 API 호출 한도에 도달했습니다. 설정에서 호출 한도를 변경할 수 있습니다.": "Monthly API call limit reached. You can change the limit in Settings.",
         "API 사용 기록의 값이 올바르지 않습니다.": "The API usage record contains an invalid value.",
         "서비스의 입력 길이 한도를 초과했습니다. 참고 자료를 제외하거나 전사를 줄여 주세요 (HTTP 400).": "The summary exceeds the provider’s input limit. Remove references or shorten the transcript (HTTP 400).",

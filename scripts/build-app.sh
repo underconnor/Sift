@@ -29,6 +29,7 @@ cp .build/checkouts/argmax-oss-swift/LICENSE "$app_dir/Contents/Resources/ThirdP
 cp .build/checkouts/argmax-oss-swift/NOTICES "$app_dir/Contents/Resources/ThirdParty/Argmax-NOTICES"
 cp LICENSE "$app_dir/Contents/Resources/Sift-LICENSE"
 cp .build/checkouts/swift-argument-parser/LICENSE.txt "$app_dir/Contents/Resources/ThirdParty/ArgumentParser-LICENSE"
+cp Resources/SiftRelease.pub "$app_dir/Contents/Resources/SiftRelease.pub"
 cp Resources/Info.plist "$app_dir/Contents/Info.plist"
 if [ -f Resources/Brand/Sift.icns ]; then
   cp Resources/Brand/Sift.icns "$app_dir/Contents/Resources/AppIcon.icns"
@@ -42,7 +43,8 @@ if [[ "${SIFT_SIGN_IDENTITY:--}" != "-" ]]; then
 fi
 codesign "${sign_args[@]}" "$app_dir/Contents/Helpers/sift-mcp"
 codesign "${sign_args[@]}" "$app_dir/Contents/Helpers/sift-speakers"
-codesign "${sign_args[@]}" "$app_dir"
+codesign "${sign_args[@]}" --entitlements Resources/Sift.entitlements "$app_dir"
+scripts/verify-microphone.sh "$app_dir"
 codesign --verify --deep --strict "$app_dir"
 plutil -lint "$app_dir/Contents/Info.plist"
 printf 'Built %s\n' "$app_dir"

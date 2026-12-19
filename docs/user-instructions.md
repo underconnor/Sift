@@ -109,3 +109,10 @@ Demonstrate real local model inference, visible incremental text before stop, im
 - Diagnose the summary HTTP 400 response, retain model selection and replace money-based limits with a call-count limit. The user authorized real API checks with short synthetic text.
 - Prepare distribution and report what is ready. Keep private recordings out of QA and releases.
 - No existing notarization profile. Prepare a Developer ID signed distribution only. Do not submit to Apple or publish a binary release.
+
+## 0.5.0 — distribution and summaries
+
+- Address the missing microphone permission report on authorized Macs. Permission was granted for a single brief isolated mic check with no playback or upload, followed by deletion.
+- Revise the DMG window and layout. The new request supersedes the previous signing-only limit. Notarize, publish a GitHub introduction and register Sift on apps.flyjung.kr.
+- Keep the API provider and model in Settings. Start summary generation immediately, without a Keychain dialog on each request. Retain secure storage if the repeated prompts can be removed.
+- Make summaries more useful. Add concise and detailed regeneration with polished controls. When enabled, summarize automatically after recording. Preserve manually edited titles.

@@ -27,7 +27,7 @@ final class SettingsRecoveryTests: XCTestCase {
             XCTAssertFalse(model.preferences.mcpEnabled)
             XCTAssertFalse(model.preferences.mcpAllowAudio)
             XCTAssertEqual(model.preferences.cloud.monthlyCallLimit, 0)
-            model.requestCloud(.summarize)
+            model.requestCloudTranscription()
             XCTAssertFalse(model.showCloudConsent)
             XCTAssertNil(model.launchCloudAction())
             XCTAssertThrowsError(try SiftPreferencesRepository(rootURL: store.rootURL).save(SiftPreferences()))
@@ -37,7 +37,7 @@ final class SettingsRecoveryTests: XCTestCase {
 
     func testSettingsDamagedAfterConsentPreventSubmission() async throws {
         let (model, _, file) = try fixture(settings: nil)
-        model.requestCloud(.summarize)
+        model.requestCloudTranscription()
         XCTAssertTrue(model.showCloudConsent)
         await model.cloudUsageRefreshTask?.value
         try Data("broken".utf8).write(to: file, options: .atomic)
@@ -61,7 +61,7 @@ final class SettingsRecoveryTests: XCTestCase {
         model.recoverMalformedSettings()
         XCTAssertEqual(model.preferenceLoadStatus, .malformed)
         XCTAssertEqual(try Data(contentsOf: file), malformed)
-        model.requestCloud(.summarize)
+        model.requestCloudTranscription()
         XCTAssertFalse(model.showCloudConsent)
 
         try files.setAttributes([.immutable: false], ofItemAtPath: file.path)
@@ -88,7 +88,7 @@ final class SettingsRecoveryTests: XCTestCase {
         XCTAssertEqual(model.preferenceLoadStatus, .newerVersion)
         XCTAssertNotNil(model.settingsIntegrityMessage)
         XCTAssertFalse(model.preferences.mcpEnabled)
-        model.requestCloud(.transcribe)
+        model.requestCloudTranscription()
         XCTAssertFalse(model.showCloudConsent)
         XCTAssertEqual(try Data(contentsOf: file), newer)
         let files = try FileManager.default.contentsOfDirectory(atPath: store.rootURL.path)

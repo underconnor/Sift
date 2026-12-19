@@ -1,5 +1,7 @@
 # Sift requirements matrix
 
+See [0.5.0](release-0.5.0.md) for the current API consent flow, protected titles, hardware check and release packaging.
+
 Audit of the 3 December 2026 local developer preview and subsequent refinements against `docs/user-instructions.md`. The [December 13 update](release-0.4.0.md) replaces monetary budgets with request limits. Cross-device sync remains deferred. Historical deferral language in the earlier checklist predates this change.
 
 ## Current accuracy and interaction validation

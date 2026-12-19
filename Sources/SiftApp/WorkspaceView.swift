@@ -74,7 +74,7 @@ struct WorkspaceView: View {
             }
         }
         .frame(minWidth: columnVisibility == .detailOnly ? 620 : 960, minHeight: 642)
-        .sheet(isPresented: Binding(get: { model.showCloudConsent }, set: { if !$0 { model.dismissCloudConsent() } }), onDismiss: { model.presentNextSummaryConsent() }) {
+        .sheet(isPresented: Binding(get: { model.showCloudConsent }, set: { if !$0 { model.dismissCloudConsent() } })) {
             CloudConsentView().environmentObject(model).siftInterfaceLanguage(model.preferences.interfaceLanguage)
         }
         .sheet(isPresented: $model.showCommandSearch) {
@@ -333,7 +333,7 @@ struct WorkspaceView: View {
             Image(systemName: "waveform").font(.system(size: 26, weight: .medium)).foregroundStyle(.secondary)
             Text(model.documents.isEmpty ? language.text("녹음이 없습니다", "No recordings yet") : language.text("녹음을 선택하세요", "Choose a recording")).font(.title3.weight(.medium))
             if model.documents.isEmpty {
-                Button(model.startingRecording ? model.recordingActionTitle : language.text("녹음 시작", "Start recording"), action: recordingAction).buttonStyle(.bordered)
+                Button(model.startingRecording ? model.recordingActionTitle : model.startRecordingLabel, action: recordingAction).buttonStyle(.bordered)
                     .disabled(model.stoppingRecording)
                 Button(language.text("오디오 가져오기…", "Import audio…")) { model.importAudio() }.buttonStyle(.link)
             }

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Sift — 들었던 순간을, 다시 읽다.</title>
+  <meta name="description" content="마이크와 시스템 오디오를 녹음하고, Mac에서 전사와 요약을 읽으세요. 한국어와 영어를 지원하는 로컬 우선 macOS 앱 Sift.">
+  <meta property="og:title" content="Sift — 들었던 순간을, 다시 읽다.">
+  <meta property="og:description" content="녹음, 전사, 요약을 한 문서에 담는 macOS 앱. 가상 강의 예시로 Sift를 살펴보세요.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="./assets/sift.png">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./demo.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">본문으로 이동</a>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7V5h6l2 3h10v11H3V7Z"/></symbol>
+    <symbol id="wave" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-16v20m5-15v10m4-7v4"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></symbol>
+    <symbol id="history" viewBox="0 0 24 24"><path d="M3 5v5h5m-5 0a9 9 0 1 1 1 8m8-10v5l3 2"/></symbol>
+    <symbol id="model" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></symbol>
+    <symbol id="doc" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5V3Zm9 0v6h5M8 13h8m-8 4h6"/></symbol>
+    <symbol id="link" viewBox="0 0 24 24"><path d="m8 15 8-8m-6 0 2-2a5 5 0 0 1 7 7l-3 3m-2 2-2 2a5 5 0 0 1-7-7l3-3"/></symbol>
+    <symbol id="cursor" viewBox="0 0 24 24"><path d="m6 3 13 10-7 .7-2.8 6.7L6 3Z"/></symbol>
+  </svg>
+
+  <header class="wrap masthead">
+    <a class="brand" href="./" aria-label="Sift 홈"><img src="./assets/sift.png" width="48" height="48" alt="">Sift</a>
+    <nav aria-label="주 메뉴"><a href="#preview">미리보기</a><a href="#features">기능</a><a class="repo" href="https://github.com/underconnor/Sift">GitHub <svg class="icon"><use href="#external"/></svg></a></nav>
+  </header>
+
+  <main id="main">
+    <section class="wrap hero" aria-labelledby="headline">
+      <div class="hero-copy">
+        <div class="eyebrow"><span class="led"></span> SIFT FOR MAC</div>
+        <h1 id="headline">들었던 순간을,<br><em>다시 읽다.</em></h1>
+        <p>강의와 회의를 녹음하고, 필요한 한 문장으로 돌아가세요.<br class="wide"> Sift는 녹음과 전사, 요약을 Mac 안에 함께 보관합니다.</p>
+        <div class="cta-row">
+          <a class="primary" href="https://github.com/underconnor/Sift/releases/download/v0.5.0/Sift-0.5.0-10-arm64.dmg"><span>Mac용 Sift 다운로드</span><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+          <span class="requirements">Apple Silicon · macOS 14 이상<br>로컬 화자 분리 · macOS 15 이상</span>
+        </div>
+      </div>
+      <div class="print" aria-hidden="true">
+        <div class="print-top"><span>WAVE STUDY</span></div>
+        <img src="./assets/wave-study.svg" alt="" width="680" height="320">
+        <div class="ruler"></div><div class="scale"><span>00:00</span><span>00:04</span><span>00:08</span><span>00:12</span></div>
+      </div>
+    </section>
+
+    <figure id="preview" class="wrap preview">
+      <figcaption><span><i></i> 인터랙티브 미리보기</span><span class="caption-note">가상 강의 예시 <span> / </span> Sift 0.5.0</span></figcaption>
+      <div class="stage">
+        <div class="app-window">
+          <aside class="app-sidebar" aria-label="보관함 예시">
+            <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="app-brand"><img src="./assets/sift.png" alt="" width="36" height="36">Sift</div>
+            <div class="lib-label">보관함</div>
+            <div class="lib-folder"><svg class="icon"><use href="#folder"/></svg> 강의 노트</div>
+            <div class="lib-selected"><svg class="icon"><use href="#wave"/></svg> 소리를 기록하는 방법</div>
+            <div class="lib-foot"><svg class="icon"><use href="#lock"/></svg> 이 Mac에 저장</div>
+          </aside>
+          <div class="reader">
+            <div class="reader-top"><span>강의 노트 <b>/</b> 녹음 문서</span><span class="reader-status">저장됨</span></div>
+            <h2>소리를 기록하는 방법</h2>
+            <div class="doc-meta"><span>미디어 이론</span><i></i><span>한국어</span><i></i><span>01:12</span></div>
+            <div class="tabs" aria-label="문서 보기">
+              <button type="button" aria-pressed="true" data-view="transcript" aria-controls="transcript">전사</button>
+              <button type="button" aria-pressed="false" data-view="summary" aria-controls="summary">요약</button>
+              <button type="button" aria-pressed="false" data-view="notes" aria-controls="notes">메모</button>
+            </div>
+            <div class="document">
+              <div id="transcript">
+                <div class="section-label"><span>화자 타임라인</span><span class="mono" id="playhead">00:00 / 01:12</span></div>
+                <div class="timeline" role="group" aria-label="구간으로 이동">
+                  <button type="button" data-seek="0" aria-pressed="true" aria-label="00:00 화자 1 구간"></button>
+                  <button type="button" data-seek="1" aria-pressed="false" aria-label="00:28 화자 2 구간"></button>
+                  <button type="button" data-seek="2" aria-pressed="false" aria-label="00:45 화자 1 구간"></button>
+                </div>
+                <div class="passages">
+                  <button type="button" class="passage" data-seek="0" aria-pressed="true">
+                    <span class="speaker"><i></i>화자 1 <time>00:00</time></span>
+                    <span>오늘은 같은 장소에서 녹음한 두 가지 소리를 비교해 볼게요. 먼저 창문을 닫고 들은 빗소리입니다.</span>
+                  </button>
+                  <button type="button" class="passage" data-seek="1" aria-pressed="false">
+                    <span class="speaker second"><i></i>화자 2 <time>00:28</time></span>
+                    <span>창문을 열었을 때는 빗방울 사이로 자동차가 지나가는 소리도 들려요.</span>
+                  </button>
+                  <button type="button" class="passage" data-seek="2" aria-pressed="false">
+                    <span class="speaker"><i></i>화자 1 <time>00:45</time></span>
+                    <span>맞아요. 다음 녹음에는 마이크 위치와 창문의 상태를 함께 적어 두세요.</span>
+                  </button>
+                </div>
+              </div>
+              <div id="summary" hidden>
+                <div class="summary-tools"><span class="section-label">요약 예시</span><div class="segmented" role="group" aria-label="미리 작성한 요약 예시 선택"><button type="button" data-style="concise" aria-pressed="true">간결하게</button><button type="button" data-style="standard" aria-pressed="false">기본</button><button type="button" data-style="detailed" aria-pressed="false">자세하게</button></div></div>
+                <p class="summary-explanation">아래는 미리 작성한 세 가지 예시입니다. 앱에서 요약을 다시 생성하면 새 버전이 추가되고, 이전 요약은 이력에서 열 수 있어요.</p>
+                <div id="concise"><h3>창문 하나가 바꾼 소리</h3><p>같은 장소에서도 창문을 열면 빗소리와 함께 도로의 소리까지 들린다. 소리를 비교할 때는 마이크 위치와 창문의 상태를 기록해 둔다.</p></div>
+                <div id="standard" hidden><h3>창문 하나가 바꾼 소리</h3><p>창문을 닫고 녹음한 빗소리와 창문을 열고 녹음한 소리를 비교했다. 두 번째 녹음에서는 빗방울 사이로 자동차가 지나가는 소리도 들렸다.</p><p>다음 실습에서는 마이크 위치와 창문 상태를 함께 기록하기로 했다.</p></div>
+                <div id="detailed" hidden><h3>창문 하나가 바꾼 소리</h3><dl><dt>비교한 조건</dt><dd>같은 장소에서 창문을 닫았을 때와 열었을 때의 녹음을 들었다.</dd><dt>들린 소리</dt><dd>창문을 열자 빗방울 사이로 자동차 소리까지 들렸다.</dd><dt>다음 녹음</dt><dd>마이크를 둔 위치와 창문의 개폐 상태를 함께 기록한다.</dd></dl></div>
+              </div>
+              <div id="notes" hidden><label for="memo" class="section-label">내 메모</label><textarea id="memo" rows="4" spellcheck="false">다음 실습 때는 창문을 열기 전과 후의 소리를 같은 위치에서 녹음해 보기.</textarea><p class="demo-note">이 예시에서 작성한 메모는 새로고침하면 초기화됩니다.</p></div>
+            </div>
+          </div>
+        </div>
+        <p class="demo-help"><svg class="icon"><use href="#cursor"/></svg> 전사 구간을 누르거나 요약 예시를 비교해 보세요.</p>
+      </div>
+    </figure>
+    <section class="wrap features" id="features" aria-labelledby="features-title">
+      <div class="feature-heading"><h2 id="features-title">녹음이 끝난 뒤에도.</h2></div>
+      <div class="feature-grid">
+        <article><svg class="feature-icon"><use href="#model"/></svg><h3>내 Mac에서 전사와 요약</h3><p>로컬 모델을 설치하면 API 키 없이 자막을 보고 요약을 만들 수 있어요. API 요약을 선택하면 해당 제공업체에 전사 텍스트가 전송됩니다.</p></article>
+        <article><svg class="feature-icon"><use href="#history"/></svg><h3>다시 찾을 수 있는 원본</h3><p>마이크와 시스템 소리를 별도 트랙으로 보관해요. 문장을 다듬은 뒤에도 원본 전사와 수정 이력을 다시 열어 볼 수 있어요.</p></article>
+        <article><svg class="feature-icon"><use href="#link"/></svg><h3>자료와 메모를 한곳에</h3><p>강의 슬라이드나 PDF를 녹음에 첨부하고 옆에 메모를 남기세요. ⌘K로 보관함을 검색하면 발언이 나온 시점으로 이동합니다.</p></article>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap footer"><div class="footer-brand"><img src="./assets/sift.png" width="28" height="28" alt=""> Sift <span>0.5.0</span></div><div><a href="https://github.com/underconnor/Sift/blob/main/docs/privacy.md">개인정보</a><a href="https://github.com/underconnor/Sift">GitHub <svg class="icon"><use href="#external"/></svg></a></div></footer>
+</body>
+</html>

@@ -110,3 +110,14 @@ The older checklist below records the original preview's evidence. [Current loca
 - [x] Run tests, independent review, native checks, build distribution artifacts and document verification.
 
 [Release evidence and limits](docs/release-0.4.0.md) · [Reference-assisted transcription](docs/reference-transcription.md)
+
+## 0.5.0
+
+- [x] Sign the main app for audio input, check entitlements at build time and exercise capture with a temporary library.
+- [x] Use noninteractive inference key reads. Offer explicit legacy credential repair from Settings.
+- [x] Route one-click and after-stop summaries to the configured provider. Preserve manual titles, partial recording warnings, notes and previous summaries.
+- [x] Add concise and detailed regeneration, revise the prompts and test local and provider paths.
+- [x] Rework the installer window, add a Korean GitHub Pages demo and prepare a signed Sift manifest for apps.flyjung.kr.
+- [x] Add app and DMG notarization, ticket validation, Gatekeeper checks and a checksum of the stapled image.
+
+[Release evidence and remaining checks](docs/release-0.5.0.md)

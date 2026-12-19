@@ -64,6 +64,7 @@ struct ProviderKeyEditor: View {
     @State private var stored: Bool?
     @State private var error: String?
     @State private var confirmingRemoval = false
+    @State private var needsConnection = false
 
     var body: some View {
         SettingsSection(title: language.text("\(provider.displayName) API 키", "\(provider.displayName) API key")) {
@@ -85,6 +86,14 @@ struct ProviderKeyEditor: View {
                     Button(language.text("키 삭제…", "Delete key…")) { confirmingRemoval = true }
                         .buttonStyle(.borderless)
                 }
+            }
+            if needsConnection {
+                Button(language.text("기존 키 연결", "Connect previous key")) {
+                    do {
+                        try SecureKeyStore.connectPreviousKey(provider: provider)
+                        checkKey()
+                    } catch { self.error = error.localizedDescription }
+                }.buttonStyle(ReaderButtonStyle())
             }
             if let error { Text(error).font(SiftTypography.secondary).textSelection(.enabled) }
             if case .loading = listing.status[provider] {
@@ -110,21 +119,28 @@ struct ProviderKeyEditor: View {
     private var cleanKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func checkKey() {
-        do { stored = try SecureKeyStore.contains(provider: provider); error = nil }
+        needsConnection = false
+        do { stored = try SecureKeyStore.load(provider: provider) != nil; error = nil }
+        catch is KeyAccessError {
+            stored = true
+            needsConnection = true
+            error = language.text("이전 버전에서 저장한 키는 한 번만 연결해 주세요. 새 키를 입력해도 됩니다.",
+                                  "Reconnect a key saved by an earlier version once, or enter a new key.")
+        }
         catch { stored = nil; self.error = error.localizedDescription }
     }
 
     private func save() {
         do {
             try SecureKeyStore.save(cleanKey, provider: provider)
-            key = ""; stored = true; error = nil
+            key = ""; stored = true; needsConnection = false; error = nil
             listing.refresh(provider, model: model)
         }
         catch { self.error = error.localizedDescription }
     }
 
     private func delete() {
-        do { try SecureKeyStore.delete(provider: provider); listing.clear(provider); key = ""; stored = false; error = nil }
+        do { try SecureKeyStore.delete(provider: provider); listing.clear(provider); key = ""; stored = false; needsConnection = false; error = nil }
         catch { self.error = error.localizedDescription }
     }
 }

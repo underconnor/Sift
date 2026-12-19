@@ -116,7 +116,7 @@ extension WorkspaceModel {
                 errorMessage = settingsIntegrityMessage
                 return false
             }
-            if loaded.status == .saved, loaded.preferences.cloud != preferences.cloud {
+            if loaded.status == .saved, (loaded.preferences.cloud != preferences.cloud || loaded.preferences.summaryExecution != preferences.summaryExecution || loaded.preferences.shouldSummarizeAfterStop != preferences.shouldSummarizeAfterStop) {
                 restorePreferences(loaded.preferences)
                 preferenceLoadStatus = .saved
                 errorMessage = preferences.interfaceLanguage.text("클라우드 설정이 변경되었습니다. 현재 설정을 확인하고 다시 요청해 주세요.", "Cloud settings changed. Review them and request the action again.")
@@ -189,19 +189,34 @@ extension WorkspaceModel {
         guard let latest = document.summaryRevisions.last else { return false }
         return latest.transcriptFingerprint != Self.transcriptFingerprint(document)
     }
-    func generateConfiguredSummary(id: UUID? = nil) {
+    var summaryProviderName: String? {
+        guard preferences.summaryExecution == .api else { return nil }
+        return CloudCatalog.preset(id: preferences.cloud.summaryPresetID)?.provider.displayName
+    }
+
+    var automaticSummaryProvider: String? {
+        preferences.shouldSummarizeAfterStop ? summaryProviderName : nil
+    }
+
+    var startRecordingLabel: String {
+        let language = preferences.interfaceLanguage
+        guard let provider = automaticSummaryProvider else { return language.text("새 녹음", "New Recording") }
+        return language.text("새 녹음 · \(provider) 자동 요약", "New Recording · \(provider) auto-summary")
+    }
+
+    func generateConfiguredSummary(id: UUID? = nil, style: SummaryStyle = .standard, includeReferences: Bool = false) {
         guard let id = id ?? selection, recordingID != id, !busyRecordings.contains(id),
               pendingCloudSaves[id] == nil, cloudTasks[id] == nil,
               let document = documents.first(where: { $0.id == id }), !document.displaySegments.isEmpty,
               document.status != .recording, document.status != .processing else { return }
         if preferences.summaryExecution == .api {
-            requestConfiguredAPISummary(id: id, presetID: preferences.cloud.summaryPresetID, automatic: false)
+            requestConfiguredAPISummary(id: id, presetID: preferences.cloud.summaryPresetID, automatic: false, style: style, includeReferences: includeReferences)
             return
         }
         guard recordingID == nil else { return }
         let frozen = preferences
         let navigationID = documentNavigationID
-        launchLocal(id: id) { await self.generateSummary(id: id, preferences: frozen, navigationID: navigationID) }
+        launchLocal(id: id) { await self.generateSummary(id: id, preferences: frozen, navigationID: navigationID, style: style) }
     }
     func transcribeLocally(useReferences: Bool = false, includeQuietSpeech: Bool = false) {
         guard recordingID == nil, let id = selection, !busyRecordings.contains(id),
@@ -363,7 +378,7 @@ extension WorkspaceModel {
             defer {
                 busyRecordings.remove(id); localTasks[id] = nil
                 Self.hasActiveWork = recordingID != nil || !busyRecordings.isEmpty || !pendingCloudSaves.isEmpty
-                offerQueuedSummaryConsent()
+                runQueuedSummaries()
                 if settingsActivated, recordingID == nil, busyRecordings.isEmpty { refreshLocalModels(prewarm: true) }
             }
             await operation()
@@ -371,15 +386,17 @@ extension WorkspaceModel {
     }
     func isLocalProcessing(_ id: UUID) -> Bool { localTasks[id] != nil }
     func cancelLocalWork(_ id: UUID) { localTasks[id]?.cancel() }
-    private func generateSummary(id: UUID, preferences frozen: SiftPreferences, navigationID: UUID? = nil) async {
+    private func generateSummary(id: UUID, preferences frozen: SiftPreferences, navigationID: UUID? = nil, style: SummaryStyle = .standard) async {
         guard let document = documents.first(where: { $0.id == id }), !document.displaySegments.isEmpty else { return }
+        summarizing[id] = style
+        defer { summarizing[id] = nil }
         let model = LocalSummaryModel(rawValue: frozen.summaryModelID) ?? .recommended
         do {
             let fingerprint = Self.transcriptFingerprint(document)
             let result = try await localAI.summary.generate(transcript: document.exportTranscript(language: frozen.interfaceLanguage),
-                                                            language: frozen.language.inferenceCode, model: model)
+                                                            language: frozen.language.inferenceCode, model: model, style: style)
             try Task.checkCancellation()
-            let revision = SummaryRevision(modelID: model.provenanceID, transcriptFingerprint: fingerprint, content: result.summary, generatedTitle: result.title, condensedFromSections: result.condensedFromSections)
+            let revision = SummaryRevision(modelID: model.provenanceID, transcriptFingerprint: fingerprint, content: result.summary, generatedTitle: result.title, condensedFromSections: result.condensedFromSections, style: style)
             guard saveGeneratedSummary(revision, id: id, replaceTitle: frozen.autoTitle, navigationID: navigationID) else { return }
             activityMessage = preferences.interfaceLanguage.text("요약과 제목을 Mac에서 만들었습니다.", "Created the summary and title on this Mac.")
         } catch {

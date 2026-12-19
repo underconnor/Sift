@@ -18,40 +18,62 @@ final class CloudSummaryRequestTests: XCTestCase {
         (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
 
-    func testSummariesWithoutFormatKeywordsUseTheSelectedProvidersSchema() async throws {
+    func testAllSummaryStylesUseSelectedProviderSchemaAndLengthGuidance() async throws {
         for id in ["gpt-6-luna", "gpt-6.2-sol", "claude-sonnet-5-5"] {
-            let service = try service { request in
-                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
-                XCTAssertEqual(body["model"] as? String, id)
-                let format: [String: Any]
-                let success: String
-                if id == "claude-sonnet-5-5" {
-                    format = try XCTUnwrap((body["output_config"] as? [String: Any])?["format"] as? [String: Any])
-                    XCTAssertNil(format["strict"])
-                    XCTAssertNil(format["name"])
-                    success = #"{"type":"message","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"{\"title\":\"일정\",\"summary\":\"금요일 회의\"}"}]}"#
-                } else {
-                    format = try XCTUnwrap((body["text"] as? [String: Any])?["format"] as? [String: Any])
-                    let input = try XCTUnwrap(body["input"] as? String)
-                    if format["type"] as? String == "json_object" && !input.localizedCaseInsensitiveContains("json") {
-                        return self.reply(request, status: 400, body: #"{"error":{"param":"input","type":"invalid_request_error"}}"#)
-                    }
-                    XCTAssertEqual(format["strict"] as? Bool, true)
-                    XCTAssertNotNil(format["name"] as? String)
-                    success = #"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"title\":\"일정\",\"summary\":\"금요일 회의\"}"}]}]}"#
-                }
-                XCTAssertEqual(format["type"] as? String, "json_schema")
-                let schema = try XCTUnwrap(format["schema"] as? [String: Any])
-                XCTAssertEqual(schema["type"] as? String, "object")
-                XCTAssertEqual(schema["additionalProperties"] as? Bool, false)
-                XCTAssertEqual(Set(try XCTUnwrap(schema["required"] as? [String])), ["title", "summary"])
-                XCTAssertEqual(schema["properties"] as? [String: [String: String]],
-                               ["title": ["type": "string"], "summary": ["type": "string"]])
-                return self.reply(request, status: 200, body: success)
+            for style in [SummaryStyle.standard, .concise, .detailed] {
+                try await checkSummaryRequest(id: id, style: style)
             }
-            let result = try await service.summarize(recordingID: UUID(), presetID: id, segments: segments, apiKey: "fixture-key")
-            XCTAssertEqual(result.generatedTitle, "일정")
-            XCTAssertEqual(result.summary, "금요일 회의")
+        }
+    }
+
+    private func checkSummaryRequest(id: String, style: SummaryStyle) async throws {
+        let service = try service { request in
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            XCTAssertEqual(body["model"] as? String, id)
+            let instructionsKey = id == "claude-sonnet-5-5" ? "system" : "instructions"
+            let instructions = try XCTUnwrap(body[instructionsKey] as? String)
+            XCTAssertTrue(instructions.contains(style.selectionInstructions))
+            let format: [String: Any]
+            let success: String
+            if id == "claude-sonnet-5-5" {
+                format = try XCTUnwrap((body["output_config"] as? [String: Any])?["format"] as? [String: Any])
+                XCTAssertNil(format["strict"])
+                XCTAssertNil(format["name"])
+                success = #"{"type":"message","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"{\"title\":\"일정\",\"summary\":\"금요일 회의\"}"}]}"#
+            } else {
+                format = try XCTUnwrap((body["text"] as? [String: Any])?["format"] as? [String: Any])
+                let input = try XCTUnwrap(body["input"] as? String)
+                if format["type"] as? String == "json_object" && !input.localizedCaseInsensitiveContains("json") {
+                    return self.reply(request, status: 400, body: #"{"error":{"param":"input","type":"invalid_request_error"}}"#)
+                }
+                XCTAssertEqual(format["strict"] as? Bool, true)
+                XCTAssertNotNil(format["name"] as? String)
+                success = #"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"title\":\"일정\",\"summary\":\"금요일 회의\"}"}]}]}"#
+            }
+            XCTAssertEqual(format["type"] as? String, "json_schema")
+            let schema = try XCTUnwrap(format["schema"] as? [String: Any])
+            XCTAssertEqual(schema["type"] as? String, "object")
+            XCTAssertEqual(schema["additionalProperties"] as? Bool, false)
+            XCTAssertEqual(Set(try XCTUnwrap(schema["required"] as? [String])), ["title", "summary"])
+            XCTAssertEqual(schema["properties"] as? [String: [String: String]],
+                           ["title": ["type": "string"], "summary": ["type": "string"]])
+            return self.reply(request, status: 200, body: success)
+        }
+        let result = try await service.summarize(recordingID: UUID(), presetID: id, segments: segments, apiKey: "fixture-key", style: style)
+        XCTAssertEqual(result.generatedTitle, "일정")
+        XCTAssertEqual(result.summary, "금요일 회의")
+    }
+
+    func testProvidersRequestStudyNotesAndKeepSourceMaterialInUserInput() throws {
+        for provider in [CloudProvider.openAI, .anthropic] {
+            let payload = try TranscriptionService.summaryPayload(segments: segments, context: "Fixture terminology",
+                                                                  provider: provider, modelID: "fixture", structured: true)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+            let instructions = try XCTUnwrap(body[provider == .openAI ? "instructions" : "system"] as? String)
+            XCTAssertTrue(instructions.contains("lecture"))
+            XCTAssertTrue(instructions.contains("example"))
+            XCTAssertFalse(instructions.contains("Fixture terminology"))
+            XCTAssertFalse(instructions.contains(segments[0].text))
         }
     }
 

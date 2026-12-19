@@ -1,5 +1,6 @@
 #!/bin/bash
-# Assemble a signed, unnotarized disk image from the signed release build.
+# Package the supplied signed app, preserving any stapled ticket in the copy.
+# Select a Python venv with Resources/Installer/requirements.txt via SIFT_DMG_PYTHON.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SIFT_SIGN_IDENTITY:?Set SIFT_SIGN_IDENTITY to your Developer ID Application identity}"
@@ -43,10 +44,8 @@ for binary in "$app/Contents/Helpers"/sift-{mcp,speakers} "$app/Contents/Helpers
 done
 test -s "$app/Contents/Resources/Sift-LICENSE"
 test -s "$app/Contents/Resources/AppIcon.icns"
-mkdir "$tmp/stage" "$tmp/mounted"
-ditto --noqtn "$app" "$tmp/stage/Sift.app"
-ln -s /Applications "$tmp/stage/Applications"
-hdiutil create -quiet -volname "Sift $version" -fs HFS+ -format UDZO -srcfolder "$tmp/stage" "$tmp/$name"
+mkdir "$tmp/mounted"
+scripts/create-installer-image.sh "$app" "Sift $version" "$tmp/$name"
 codesign --sign "$SIFT_SIGN_IDENTITY" --timestamp "$tmp/$name"
 verify_identity "$tmp/$name"
 hdiutil verify -quiet "$tmp/$name"
@@ -54,7 +53,9 @@ hdiutil attach -readonly -mountpoint "$tmp/mounted" -nobrowse -noautoopen -quiet
 mounted=true
 codesign --verify --deep --strict "$tmp/mounted/Sift.app"
 cmp "$app/Contents/MacOS/Sift" "$tmp/mounted/Sift.app/Contents/MacOS/Sift"
-[[ "$(readlink "$tmp/mounted/Applications")" == /Applications ]]
+"${SIFT_DMG_PYTHON:-python3}" scripts/installer-layout.py verify "$tmp/mounted"
+cmp Resources/Installer/Background.tiff "$tmp/mounted/.background/Installer.tiff"
+cmp "$app/Contents/Resources/AppIcon.icns" "$tmp/mounted/.VolumeIcon.icns"
 python3 scripts/test-mcp.py "$tmp/mounted/Sift.app/Contents/Helpers/sift-mcp"
 hdiutil detach "$tmp/mounted" -quiet
 mounted=false

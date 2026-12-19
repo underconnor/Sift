@@ -93,11 +93,12 @@ public struct SummaryRevision: Codable, Sendable, Identifiable, Hashable {
     public var content: String
     public var generatedTitle: String?
     public var includedReferences: Bool
+    public var style: SummaryStyle
     public var condensedFromSections: Bool
 
     public init(id: UUID = UUID(), createdAt: Date = Date(), modelID: String, transcriptFingerprint: String,
                 content: String, generatedTitle: String? = nil, includedReferences: Bool = false,
-                condensedFromSections: Bool = false) {
+                condensedFromSections: Bool = false, style: SummaryStyle = .standard) {
         self.id = id
         self.createdAt = createdAt
         self.modelID = modelID
@@ -105,6 +106,7 @@ public struct SummaryRevision: Codable, Sendable, Identifiable, Hashable {
         self.content = content
         self.generatedTitle = generatedTitle
         self.includedReferences = includedReferences
+        self.style = style
         self.condensedFromSections = condensedFromSections
     }
 
@@ -117,6 +119,7 @@ public struct SummaryRevision: Codable, Sendable, Identifiable, Hashable {
         content = try data.decode(String.self, forKey: .content)
         generatedTitle = try data.decodeIfPresent(String.self, forKey: .generatedTitle)
         includedReferences = try data.decode(Bool.self, forKey: .includedReferences)
+        style = try data.decodeIfPresent(SummaryStyle.self, forKey: .style) ?? .standard
         condensedFromSections = try data.decodeIfPresent(Bool.self, forKey: .condensedFromSections) ?? false
     }
 }

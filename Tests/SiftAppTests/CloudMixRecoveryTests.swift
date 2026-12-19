@@ -29,7 +29,7 @@ final class CloudMixRecoveryTests: XCTestCase {
         let audio = AudioAsset(relativePath: "system.caf", source: .system, duration: 481)
         let document = RecordingDocument(title: "Example", duration: 240, audioFiles: [audio])
         let (model, _) = try workspace(for: document, apiKeyLoader: { XCTFail("No key needed"); return nil })
-        model.requestCloud(.transcribe)
+        model.requestCloudTranscription()
         defer { model.dismissCloudConsent() }
         model.pendingCloudPresetID = "gpt-transcribe"
         XCTAssertEqual(model.pendingCloudCalls, 3)
@@ -54,7 +54,7 @@ final class CloudMixRecoveryTests: XCTestCase {
         try writeTone(to: urls[1], duration: system.duration, start: 0.5, frequency: 660)
         let originalBytes = try urls.map { try Data(contentsOf: $0) }
 
-        model.requestCloud(.transcribe)
+        model.requestCloudTranscription()
         defer { model.dismissCloudConsent() }
         XCTAssertTrue(model.showCloudConsent)
         XCTAssertEqual(model.pendingCloudCalls, 1)

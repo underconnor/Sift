@@ -61,6 +61,10 @@ struct SidebarRecorderWidget: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(language.text("새 녹음", "New recording")).font(.system(size: 14, weight: .semibold))
                                 Text(audioSourceLabel(model.source, language: language)).font(.system(size: 12)).foregroundStyle(.secondary)
+                                if let provider = model.automaticSummaryProvider {
+                                    Text(language.text("\(provider) 자동 요약", "\(provider) auto-summary"))
+                                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer(minLength: 0)
                             Image(systemName: "plus").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)

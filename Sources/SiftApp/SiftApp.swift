@@ -29,7 +29,7 @@ struct SiftApp: App {
                 Button(language.text("Sift 정보", "About Sift")) { openWindow(id: "about-sift") }
             }
             CommandGroup(replacing: .newItem) {
-                Button(language.text("새 녹음", "New Recording")) {
+                Button(workspace.startRecordingLabel) {
                     openWindow(value: WorkspaceWindow.library)
                     Task { await workspace.startRecording(title: "") }
                 }

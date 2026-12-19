@@ -8,62 +8,106 @@ final class ConfiguredSummaryTests: XCTestCase {
         RecordingDocument(title: name, segments: [.init(start: 0, end: 1, text: name, origin: .live)])
     }
 
-    func testAPIRequestUsesConfiguredPresetAndExplicitDocumentWithoutAccessingKey() async throws {
-        let first = recording("First"), other = recording("Other")
-        let (model, store) = try workspace(for: first, additional: [other]) { XCTFail("Unapproved transfer"); return nil }
-        let localModel = model.selectedLocalModel?.id
+    func testSummaryPreservesPartialTranscriptWarningAndStatus() async throws {
+        var doc = recording("Partial transcript")
+        doc.status = .failed
+        doc.lastError = "Partial capture"
+        let (model, store) = try workspace(for: doc) { "fake" }
         model.preferences.summaryExecution = .api
-        model.preferences.cloud.summaryPresetID = "gpt-6-luna"
-        model.selection = other.id
-        model.generateConfiguredSummary(id: first.id)
-        XCTAssertTrue(model.showCloudConsent)
-        XCTAssertEqual(model.pendingCloudDocument?.id, first.id)
-        XCTAssertEqual(model.pendingCloudPresetID, "gpt-6-luna")
-        XCTAssertEqual(model.pendingCloudAction, .summarize)
-        XCTAssertTrue(model.cloudTasks.isEmpty)
-        XCTAssertEqual(model.selectedLocalModel?.id, localModel)
-        model.dismissCloudConsent()
-        XCTAssertEqual(try store.load(id: first.id), first)
+        model.runAPISummary = { _, _, _ in ("Partial summary", nil, []) }
+        model.generateConfiguredSummary()
+        let task = try XCTUnwrap(model.cloudTasks[doc.id])
+        await task.value
+        await model.cloudUsageRefreshTask?.value
+        let saved = try store.load(id: doc.id)
+        XCTAssertEqual(saved.summary, "Partial summary")
+        XCTAssertEqual(saved.status, .failed)
+        XCTAssertEqual(saved.lastError, doc.lastError)
     }
 
-    func testAfterStopQueuesCorrectDocumentBehindVisibleConsentWithoutUploading() async throws {
-        let first = recording("Review A"), second = recording("Stop B")
-        let (model, store) = try workspace(for: first, additional: [second]) { XCTFail("Unapproved transfer"); return nil }
+    func testSummaryReportsChangedSettingsBeforeKeyRead() async throws {
+        let doc = recording("Changed")
+        let (model, _) = try workspace(for: doc) { XCTFail("Key read"); return nil }
+        model.preferences.summaryExecution = .api
+        model.generateConfiguredSummary()
+        let task = try XCTUnwrap(model.cloudTasks[doc.id])
+        model.preferences.summaryExecution = .onDevice
+        await task.value
+        await model.cloudUsageRefreshTask?.value
+        XCTAssertNotNil(model.errorMessage)
+    }
+
+    func testManualSummaryStartsImmediatelyOnceWithoutSheetAndProtectsDraft() async throws {
+        let first = recording("First"), other = recording("Other")
+        let (model, store) = try workspace(for: first, additional: [other]) { "fake" }
+        model.preferences.summaryExecution = .api
+        model.preferences.autoTitle = true
+        var calls = 0
+        model.runAPISummary = { _, job, _ in
+            calls += 1
+            XCTAssertEqual(job.document.id, first.id)
+            XCTAssertEqual(job.preset.id, "gpt-6-luna")
+            XCTAssertEqual(job.style, .detailed)
+            XCTAssertTrue(job.context.isEmpty)
+            DocumentTextWriter.shared.update(\.title, to: "직접 지은 제목", id: first.id, model: model)
+            return ("핵심 정리", "제안된 제목", [])
+        }
+        model.generateConfiguredSummary(id: first.id, style: .detailed)
+        model.generateConfiguredSummary(id: first.id, style: .concise)
+        XCTAssertFalse(model.showCloudConsent)
+        let task = try XCTUnwrap(model.cloudTasks[first.id])
+        model.selection = other.id
+        model.tab = .notes
+        await task.value
+        await model.cloudUsageRefreshTask?.value
+        let saved = try store.load(id: first.id)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(saved.title, "직접 지은 제목")
+        XCTAssertTrue(saved.titleEditedByUser)
+        XCTAssertEqual(saved.summary, "핵심 정리")
+        XCTAssertEqual(saved.summaryRevisions.last?.style, .detailed)
+        XCTAssertEqual(model.tab, .notes)
+        XCTAssertEqual(try store.load(id: other.id), other)
+    }
+
+    func testStopStartsOneAutomaticSummaryWithoutConsentOrNavigation() async throws {
+        let first = recording("Read"), second = recording("Stopped")
+        let (model, store) = try workspace(for: first, additional: [second]) { "fake" }
         model.preferences.summaryExecution = .api
         model.preferences.autoSummary = true
         model.preferences.diarizationEnabled = false
-        model.requestCloud(.summarize)
+        model.runAPISummary = { _, job, _ in
+            XCTAssertEqual(job.document.id, second.id)
+            XCTAssertEqual(job.style, .standard)
+            XCTAssertTrue(job.context.isEmpty)
+            return ("저장된 요약", nil, [])
+        }
         model.finishLocalProcessing(id: second.id, preferences: model.preferences)
         await model.localTasks[second.id]?.value
-        XCTAssertEqual(model.pendingCloudDocument?.id, first.id)
-        model.dismissCloudConsent()
-        model.presentNextSummaryConsent()
-        XCTAssertTrue(model.showCloudConsent)
-        XCTAssertEqual(model.pendingCloudDocument?.id, second.id)
-        XCTAssertEqual(model.pendingCloudPresetID, "gpt-6-luna")
-        XCTAssertTrue(model.cloudTasks.isEmpty)
-        XCTAssertEqual(try store.load(id: second.id), second)
-        model.dismissCloudConsent()
-        model.presentNextSummaryConsent()
+        await model.cloudTasks[second.id]?.value
+        await model.cloudUsageRefreshTask?.value
         XCTAssertFalse(model.showCloudConsent)
+        XCTAssertEqual(model.selection, first.id)
+        XCTAssertEqual(try store.load(id: second.id).summaryRevisions.count, 1)
+        XCTAssertTrue(try store.load(id: first.id).summary.isEmpty)
     }
 
-    func testWaitingSummarySurvivesPendingSaveAndOtherReadyRequestCanProceed() async throws {
-        let first = recording("First"), waiting = recording("Waiting"), ready = recording("Ready")
-        let (model, _) = try workspace(for: first, additional: [waiting, ready]) { XCTFail("Unapproved transfer"); return nil }
+    func testDisabledOrChangedDestinationCancelsQueuedAutoSummaryAndZeroCapBlocksKeyRead() async throws {
+        let doc = recording("No upload")
+        let (model, _) = try workspace(for: doc) { XCTFail("Key access"); return nil }
         model.preferences.summaryExecution = .api
-        model.generateConfiguredSummary(id: first.id)
-        model.generateConfiguredSummary(id: waiting.id)
-        model.generateConfiguredSummary(id: ready.id)
-        model.pendingCloudSaves[waiting.id] = .transcript(presetID: "nova-3", segments: [], contextual: [], warnings: [], partial: true)
-        model.dismissCloudConsent()
-        model.presentNextSummaryConsent()
-        XCTAssertEqual(model.pendingCloudDocument?.id, ready.id)
-        model.dismissCloudConsent()
-        model.presentNextSummaryConsent()
+        model.preferences.autoSummary = true
+        model.preferences.diarizationEnabled = false
+        let snapshot = model.preferences
+        model.preferences.cloud.summaryPresetID = "gpt-6.2-sol"
+        model.finishLocalProcessing(id: doc.id, preferences: snapshot)
+        await model.localTasks[doc.id]?.value
+        XCTAssertTrue(model.cloudTasks.isEmpty)
+        model.preferences.cloud.monthlyCallLimit = 0
+        model.generateConfiguredSummary()
+        await model.cloudTasks[doc.id]?.value
         XCTAssertFalse(model.showCloudConsent)
-        model.discardCloudResult(id: waiting.id)
-        XCTAssertEqual(model.pendingCloudDocument?.id, waiting.id)
+        XCTAssertNotNil(model.errorMessage)
     }
 
     func testReplacingOrDeletingTheCredentialInvalidatesPreviousModelAvailability() async throws {

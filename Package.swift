@@ -20,7 +20,7 @@ let package = Package(
         .target(name: "SiftCore", dependencies: ["CSQLite"]),
         .target(name: "SiftCapture", dependencies: ["SiftCore"]),
         .target(name: "SiftTranscription", dependencies: ["SiftCore"]),
-        .target(name: "SiftSummary"),
+        .target(name: "SiftSummary", dependencies: ["SiftCore"]),
         .target(name: "SiftLocal", dependencies: ["SiftCore", .product(name: "WhisperKit", package: "argmax-oss-swift")]),
         .target(name: "SiftSpeakers", dependencies: ["SiftCore", .product(name: "SpeakerKit", package: "argmax-oss-swift"), .product(name: "WhisperKit", package: "argmax-oss-swift")]),
         .executableTarget(name: "SiftSpeakerHelper", dependencies: ["SiftSpeakers"]),

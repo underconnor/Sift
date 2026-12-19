@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import SiftCore
 import XCTest
 @testable import SiftSummary
 
@@ -29,8 +30,9 @@ final class LocalSummaryTests: XCTestCase {
         for (input, expectedCalls) in [(String(repeating: "a", count: 6_000), 1),
                                         (String(repeating: "a", count: 6_001), 3)] {
             var calls = 0
-            let result = try await LocalSummaryService.summarizeSections(input) { _ in
+            let result = try await LocalSummaryService.summarizeSections(input) { _, finalPass in
                 calls += 1
+                XCTAssertEqual(finalPass, calls == expectedCalls)
                 return LocalSummaryResult(title: "Title \(calls)", summary: "Summary \(calls)")
             }
             XCTAssertEqual(calls, expectedCalls)
@@ -113,6 +115,29 @@ final class LocalSummaryTests: XCTestCase {
         let output = #"{"title":"Notebooks","points":[{"quote":"파란 공책 여섯 권입니다.","fact":"The speaker confirmed five notebooks."}]}"#
         let result = try SummaryText.parse(output, source: source, useSourceExcerpts: true)
         XCTAssertEqual(result.summary, "파란 공책 여섯 권입니다.")
+    }
+
+    func testStyleLimitsDistinctSupportedPoints() throws {
+        let rows = (1...9).map { ["quote": "항목 \($0)입니다.", "fact": "항목 \($0)이다."] }
+        let source = rows.map { $0["quote"]! }.joined(separator: "\n")
+        let answer = ["title": "합성 예시", "points": [rows[0]] + rows] as [String: Any]
+        let output = String(decoding: try JSONSerialization.data(withJSONObject: answer), as: UTF8.self)
+        for (style, limit) in [(SummaryStyle.concise, 2), (.standard, 5), (.detailed, 8)] {
+            let summary = try SummaryText.parse(output, source: source, style: style).summary
+            XCTAssertEqual(summary.components(separatedBy: "\n"), (1...limit).map { "• 항목 \($0)이다." })
+        }
+    }
+
+    func testBalancedSummaryKeepsTheSourceWhenAnUnspokenAcronymIsAdded() throws {
+        let source = "프린터는 접수된 순서대로 출력합니다."
+        let output = #"{"title":"인쇄 순서","points":[{"quote":"프린터는 접수된 순서대로 출력합니다.","fact":"프린터는 FIFO 방식입니다."}]}"#
+        XCTAssertEqual(try SummaryText.parse(output, source: source).summary, source)
+    }
+
+    func testBalancedOutputPreservesSpokenQuantityWhenFactIntroducesANumber() throws {
+        let source = "예산은 37,000원으로 동결합니다."
+        let output = #"{"title":"예산 동결","points":[{"quote":"예산은 37,000원으로 동결합니다.","fact":"예산을 73,000원으로 동결한다."}]}"#
+        XCTAssertEqual(try SummaryText.parse(output, source: source).summary, source)
     }
 
     func testEmptyInputRequiresNeitherRuntimeNorDownload() async throws {

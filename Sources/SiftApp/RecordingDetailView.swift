@@ -29,6 +29,7 @@ struct RecordingDetailView: View {
     @State private var playingSegment: TranscriptSegment?
     @State private var followsLiveTail = true
     @State private var showingTranscriptHistory = false
+    @State private var includeSummaryReferences = false
     private enum TextFocus { case title, notes }
     @FocusState private var textFocus: TextFocus?
     @FocusState private var searchFocused: Bool
@@ -152,6 +153,7 @@ struct RecordingDetailView: View {
             titleDraft = unsaved?.title ?? document.title
             notesDraft = unsaved?.notes ?? document.notes
         }
+        .onChange(of: document.id) { _, _ in includeSummaryReferences = false }
         .onChange(of: document.title) { previous, title in
             if DocumentTextWriter.shared.pending[document.id]?.title == nil,
                textFocus != .title || titleDraft == previous { titleDraft = title }
@@ -174,7 +176,7 @@ struct RecordingDetailView: View {
         .sheet(isPresented: $showingTranscriptHistory) {
             TranscriptHistoryView(document: document).siftInterfaceLanguage(model.preferences.interfaceLanguage)
         }
-        .sheet(item: $editedParagraph, onDismiss: { updateEditorState(); model.offerQueuedSummaryConsent() }) { paragraph in paragraphEditor(paragraph) }
+        .sheet(item: $editedParagraph, onDismiss: { updateEditorState(); model.runQueuedSummaries() }) { paragraph in paragraphEditor(paragraph) }
         .sheet(item: $inspectedEdit) { edit in
             if let parent = document.segments.first(where: { $0.id == edit.parentSegmentID }) {
                 VStack(alignment: .leading, spacing: 18) {
@@ -192,7 +194,7 @@ struct RecordingDetailView: View {
                 }.padding(24).frame(width: 450, height: 340)
             }
         }
-        .sheet(isPresented: Binding(get: { editedSegmentID != nil }, set: { if !$0 { editedSegmentID = nil } }), onDismiss: { updateEditorState(); model.offerQueuedSummaryConsent() }) {
+        .sheet(isPresented: Binding(get: { editedSegmentID != nil }, set: { if !$0 { editedSegmentID = nil } }), onDismiss: { updateEditorState(); model.runQueuedSummaries() }) {
             VStack(alignment: .leading, spacing: 16) {
                 Text(language.text("전사 수정", "Edit transcript")).font(.title2.weight(.semibold))
                 Text(language.text("원래 전사는 이력에 보존됩니다.", "The original transcript is preserved in history.")).font(SiftTypography.secondary).foregroundStyle(.secondary)
@@ -215,7 +217,7 @@ struct RecordingDetailView: View {
                 }
             }.padding(28).frame(width: 500)
         }
-        .sheet(isPresented: Binding(get: { renameSpeakerID != nil }, set: { if !$0 { renameSpeakerID = nil } }), onDismiss: { updateEditorState(); model.offerQueuedSummaryConsent() }) {
+        .sheet(isPresented: Binding(get: { renameSpeakerID != nil }, set: { if !$0 { renameSpeakerID = nil } }), onDismiss: { updateEditorState(); model.runQueuedSummaries() }) {
             VStack(alignment: .leading, spacing: 20) {
                 Text(language.text("화자 이름", "Speaker name")).font(.title2.bold())
                 TextField(language.text("이름", "Name"), text: $speakerName).textFieldStyle(.roundedBorder)
@@ -260,12 +262,16 @@ struct RecordingDetailView: View {
                         .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(busy)
             }
-                Button(action: generateSummary) {
-                    Label(language.text("요약 생성", "Create summary"), systemImage: "text.badge.plus").labelStyle(.titleAndIcon)
-                }
-                .buttonStyle(ReaderButtonStyle(prominent: true))
-                .disabled(summaryActionUnavailable || document.displaySegments.isEmpty)
-                .help(language.text("설정한 모델로 요약과 제목 생성", "Create a summary and title with your selected model"))
+            if model.tab != .summary {
+                Button {
+                    if document.summary.isEmpty { generateSummary(.standard) }
+                    else { model.tab = .summary }
+                } label: {
+                    Label(document.summary.isEmpty ? summaryActionLabel : language.text("요약 보기", "View summary"),
+                          systemImage: "text.alignleft").labelStyle(.titleAndIcon)
+                }.buttonStyle(ReaderButtonStyle(prominent: true))
+                    .disabled(document.summary.isEmpty && (summaryActionUnavailable || document.displaySegments.isEmpty))
+            }
                 Menu {
                     if !recording {
                         Button(language.text("로컬 모델로 다시 전사", "Transcribe again locally"), systemImage: "waveform") {
@@ -295,10 +301,9 @@ struct RecordingDetailView: View {
                     Button(language.text("원본 폴더 열기", "Open original folder"), systemImage: "folder") { model.revealRecording(document) }
                     Button(language.text("자료 첨부…", "Attach files…"), systemImage: "paperclip") { model.attachReferences() }.disabled(busy)
                     Divider()
-                    Menu(language.text("API로 보내기…", "Send to an API…")) {
-                        Button(language.text("오디오 전사…", "Transcribe audio…")) { model.requestCloud(.transcribe) }.disabled(document.audioFiles.isEmpty)
-                        Button(language.text("전사 요약…", "Summarize transcript…")) { model.requestCloud(.summarize) }.disabled(document.displaySegments.isEmpty)
-                    }.disabled(recording || busy || model.pendingCloudSaves[document.id] != nil)
+                    Button(language.text("오디오를 API로 전사…", "Transcribe audio with an API…"), systemImage: "waveform") {
+                        model.requestCloudTranscription()
+                    }.disabled(recording || busy || document.audioFiles.isEmpty || model.pendingCloudSaves[document.id] != nil)
                 } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).frame(width: 34, height: 34) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel(language.text("녹음 작업", "Recording actions"))
@@ -646,9 +651,10 @@ struct RecordingDetailView: View {
         Group {
             if document.summary.isEmpty {
                 VStack(spacing: 10) {
-                    Image(systemName: "text.alignleft").font(.system(size: 23)).foregroundStyle(.secondary)
-                    Text(language.text("아직 요약이 없습니다", "No summary yet")).font(.headline)
-                    if let progress = model.summaryDownloadProgress {
+                    if model.summarizing[document.id] != nil {
+                        ProgressView().controlSize(.small)
+                        Text(language.text("전사에서 핵심 내용을 정리하고 있어요", "Summarizing the transcript…")).font(.headline)
+                    } else if let progress = model.summaryDownloadProgress {
                         summaryDownload(progress)
                     } else if document.displaySegments.isEmpty {
                         Text(language.text("전사가 있으면 요약과 제목을 만들 수 있습니다.", "A transcript is needed to create a summary and title.")).font(.callout).foregroundStyle(.secondary)
@@ -656,9 +662,14 @@ struct RecordingDetailView: View {
                         Text(language.text("설정에서 요약 모델을 다운로드하세요.", "Download a summary model in Settings.")).font(.callout).foregroundStyle(.secondary)
                         Button(language.text("요약 모델 설정…", "Summary model settings…")) { showSettings(.summary) }.buttonStyle(ReaderButtonStyle())
                     } else {
-                        Button(language.text("요약과 제목 생성", "Create summary and title"), action: generateSummary)
-                            .buttonStyle(ReaderButtonStyle(prominent: true))
-                            .disabled(summaryActionUnavailable)
+                        if model.summaryProviderName != nil && !document.attachments.isEmpty {
+                            Toggle(language.text("첨부 자료의 용어 포함", "Include reference terms"), isOn: $includeSummaryReferences)
+                                .font(SiftTypography.secondary).fixedSize()
+                        }
+                        Button { generateSummary(.standard) } label: {
+                            Label(summaryActionLabel, systemImage: "text.alignleft")
+                        }.buttonStyle(ReaderButtonStyle(prominent: true))
+                            .disabled(summaryActionUnavailable || model.summarizing[document.id] != nil)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -669,7 +680,7 @@ struct RecordingDetailView: View {
                             Label(language.text("요약을 만든 뒤 전사가 변경되었습니다.", "The transcript has changed since this summary was created."), systemImage: "clock.arrow.circlepath")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
-                        if let suggested = document.summaryRevisions.last?.generatedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                        if !document.titleEditedByUser, let suggested = document.summaryRevisions.last?.generatedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !suggested.isEmpty, suggested != titleDraft {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text(language.text("제안 제목", "Suggested title")).font(SiftTypography.secondary).foregroundStyle(.secondary)
@@ -687,8 +698,11 @@ struct RecordingDetailView: View {
                             Text(language.text("구간별 요약을 합친 결과입니다. 중요한 내용은 전사와 함께 확인하세요.", "Combined from section summaries. Check key details against the transcript."))
                                 .font(.callout).foregroundStyle(.secondary)
                         }
-                        Text(document.summary).font(SiftTypography.body).lineSpacing(5)
-                            .textSelection(.enabled)
+                        SummaryReader(document: document, provider: model.summaryProviderName,
+                                      running: model.summarizing[document.id],
+                                      disabled: summaryActionUnavailable || document.displaySegments.isEmpty,
+                                      includeReferences: $includeSummaryReferences, generate: generateSummary)
+                            .id(document.id)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).documentColumn().padding(.top, 18).padding(.bottom, playerClearance + 18).background { ReaderScrollStyle().allowsHitTesting(false) }
                 }
@@ -859,10 +873,23 @@ struct RecordingDetailView: View {
         openSettings()
     }
 
-    private func generateSummary() {
+    private var summaryActionLabel: String {
+        if let provider = model.summaryProviderName {
+            return language.text("\(provider)로 요약", "Summarize with \(provider)")
+        }
+        return language.text("요약 생성", "Create summary")
+    }
+
+    private func generateSummary(_ style: SummaryStyle) {
         flushText()
-        if model.preferences.summaryExecution == .onDevice && !model.summaryModelInstalled { showSettings(.summary) }
-        else { model.generateConfiguredSummary(id: document.id) }
+        if model.preferences.summaryExecution == .onDevice && !model.summaryModelInstalled {
+            showSettings(.summary)
+            return
+        }
+        let include = model.tab == .summary && includeSummaryReferences && !document.attachments.isEmpty
+        includeSummaryReferences = false
+        model.tab = .summary
+        model.generateConfiguredSummary(id: document.id, style: style, includeReferences: include)
     }
 
     private func updateEditorState() {

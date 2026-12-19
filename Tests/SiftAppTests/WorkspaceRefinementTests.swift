@@ -157,11 +157,11 @@ final class WorkspaceRefinementTests: XCTestCase {
         var requests: [CloudProvider] = []
         let model = WorkspaceModel(library: store, providerKeyLoader: { requests.append($0); return nil })
         model.selection = document.id
-        model.requestCloud(.transcribe)
+        model.requestCloudTranscription()
         model.pendingCloudPresetID = "nova-3"
         model.dismissCloudConsent()
         XCTAssertEqual(try store.load(id: document.id), document)
-        model.requestCloud(.transcribe)
+        model.requestCloudTranscription()
         model.pendingCloudPresetID = "nova-3"
         XCTAssertNil(model.launchCloudAction(), "Consent must wait for the current ledger snapshot")
         await model.cloudUsageRefreshTask?.value

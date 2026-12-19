@@ -7,14 +7,13 @@ struct CloudConsentView: View {
     @Environment(\.interfaceLanguage) private var language
     @Environment(\.openSettings) private var openSettings
     @State private var keyStored: Bool?
-    private var transcribing: Bool { model.pendingCloudAction == .transcribe }
     private var preset: CloudPreset? { model.pendingCloudPreset }
     private var blocked: Bool {
         preset == nil || model.cloudUsageRefreshing || model.cloudUsage == nil || model.cloudUsageError != nil || model.cloudCallLimitReached || keyStored == false
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Text(language.text(transcribing ? "API로 다시 전사" : "API로 요약", transcribing ? "Transcribe with an API" : "Summarize with an API"))
+            Text(language.text("API로 다시 전사", "Transcribe with an API"))
                 .font(.system(size: 22, weight: .semibold))
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -30,14 +29,14 @@ struct CloudConsentView: View {
                                     .font(.system(size: 13)).foregroundStyle(.secondary)
                             }
                             Text(language.text(
-                                transcribing ? "이 녹음의 오디오가 \(preset.provider.displayName)에 전송됩니다." : "이 녹음의 전사 텍스트가 \(preset.provider.displayName)에 전송됩니다.",
-                                transcribing ? "This recording's audio will be sent to \(preset.provider.displayName)." : "This recording's transcript will be sent to \(preset.provider.displayName)."))
+                                "이 녹음의 오디오가 \(preset.provider.displayName)에 전송됩니다.",
+                                "This recording's audio will be sent to \(preset.provider.displayName)."))
                             if !document.attachments.isEmpty {
                                 Toggle(language.text("첨부 자료의 추출 텍스트 포함", "Include text extracted from attachments"), isOn: $model.useReferenceContext)
                                     .disabled(!preset.supportsReferences)
                                 Text(language.text(preset.supportsReferences ? "자료의 일부 텍스트만 사용합니다. 원본 파일은 전송하지 않습니다." : "이 모델은 참고 자료를 지원하지 않습니다.", preset.supportsReferences ? "Only a short text excerpt is sent. Original files stay on this Mac." : "This model does not support reference material."))
                                     .font(.system(size: 13)).foregroundStyle(.secondary)
-                                if transcribing && model.useReferenceContext {
+                                if model.useReferenceContext {
                                     Text(language.text("자료를 참고한 문장은 별도 용어 검토에 저장됩니다. 원래 전사를 덮어쓰지 않습니다.", "Reference-conditioned text is saved separately for terminology review. It does not replace the original transcript."))
                                         .font(.system(size: 13)).foregroundStyle(.secondary)
                                 }
@@ -79,37 +78,18 @@ struct CloudConsentView: View {
                 Button(language.text("전송하고 실행", "Send and run")) { model.launchCloudAction() }
                     .buttonStyle(ReaderButtonStyle(prominent: true)).keyboardShortcut(.defaultAction).disabled(blocked)
             }
-        }.font(.system(size: 15)).padding(28).frame(width: 530, height: transcribing || model.pendingCloudDocument?.attachments.isEmpty == false ? 480 : 370)
+        }.font(.system(size: 15)).padding(28).frame(width: 530, height: 460)
             .task(id: preset?.provider) { keyStored = preset.flatMap { try? SecureKeyStore.contains(provider: $0.provider) } }
     }
 
     private var modelSelection: some View {
-        DisclosureGroup {
-            VStack(spacing: 3) {
-                ForEach(CloudCatalog.presets(for: transcribing ? .transcription : .summary)) { item in
-                    Button {
-                        model.pendingCloudPresetID = item.id
-                        if !item.supportsReferences { model.useReferenceContext = false }
-                    } label: {
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.displayName).fontWeight(.medium)
-                                Text(item.provider.displayName).font(.system(size: 13)).foregroundStyle(.secondary)
-                                if transcribing { Text(item.settingsDetail(in: language)).font(.system(size: 13)).foregroundStyle(.secondary) }
-                            }
-                            Spacer()
-                            if item.id == preset?.id { Image(systemName: "checkmark").fontWeight(.semibold) }
-                        }.padding(10).contentShape(Rectangle())
-                            .background(item.id == preset?.id ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                    }.buttonStyle(.plain)
-                }
-            }.padding(.top, 10)
-        } label: {
+        HStack(spacing: 10) {
+            Image(systemName: "waveform").font(.system(size: 17, weight: .medium))
             VStack(alignment: .leading, spacing: 3) {
-                Text(preset?.displayName ?? language.text("모델 선택", "Choose a model")).fontWeight(.medium)
-                Text(preset?.provider.displayName ?? "").font(.system(size: 13)).foregroundStyle(.secondary)
+                Text(preset?.displayName ?? language.text("모델 설정 필요", "Set up a model")).fontWeight(.medium)
+                Text(preset?.provider.displayName ?? "").font(SiftTypography.secondary).foregroundStyle(.secondary)
             }
-        }.padding(14).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+            Spacer()
+        }.padding(14).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
     }
-
 }

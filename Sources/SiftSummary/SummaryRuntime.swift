@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SiftCore
 
 enum SummaryText {
     /// Prefer complete lines, then split oversized lines on scalar boundaries without dropping text.
@@ -42,7 +43,8 @@ enum SummaryText {
         let points: [Point]
     }
 
-    static func parse(_ output: String, source: String, useSourceExcerpts: Bool = false) throws -> LocalSummaryResult {
+    static func parse(_ output: String, source: String, useSourceExcerpts: Bool = false,
+                      formatPoints: Bool = true, style: SummaryStyle = .standard) throws -> LocalSummaryResult {
         guard let first = output.firstIndex(of: "{"), let last = output.lastIndex(of: "}"), first < last,
               let result = try? JSONDecoder().decode(Answer.self, from: Data(output[first...last].utf8))
         else { throw LocalSummaryError.invalidOutput }
@@ -51,11 +53,30 @@ enum SummaryText {
         var facts: [String] = []
         for point in result.points {
             let quote = point.quote.trimmingCharacters(in: .whitespacesAndNewlines)
-            let fact = useSourceExcerpts ? quote : (point.fact ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !quote.isEmpty, source.contains(quote), !fact.isEmpty, !facts.contains(fact) { facts.append(fact) }
+            guard !quote.isEmpty, source.contains(quote) else { continue }
+            var fact = useSourceExcerpts ? quote : (point.fact ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fact.isEmpty else { continue }
+            if !useSourceExcerpts {
+                // Prefer the speaker's words when a paraphrase adds a number or an unspoken technical acronym.
+                let acronyms = fact.matches(of: #/[A-Z]{2,}/#)
+                if !numbers(in: fact).isSubset(of: numbers(in: quote))
+                    || acronyms.contains(where: { !quote.localizedCaseInsensitiveContains(String($0.output)) }) {
+                    fact = quote
+                }
+            }
+            guard !facts.contains(fact) else { continue }
+            facts.append(fact)
+            if facts.count == style.maximumPoints { break }
         }
         guard !facts.isEmpty else { throw LocalSummaryError.invalidOutput }
-        return LocalSummaryResult(title: title, summary: facts.joined(separator: "\n"))
+        let lines = formatPoints && facts.count > 1 ? facts.map { "• " + $0 } : facts
+        return LocalSummaryResult(title: title, summary: lines.joined(separator: "\n"))
+    }
+
+    private static func numbers(in text: String) -> Set<String> {
+        Set(text.matches(of: #/[−+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?/#).map {
+            $0.output.replacingOccurrences(of: ",", with: "")
+        })
     }
 }
 
@@ -83,13 +104,14 @@ private final class RunningSummaryProcess: @unchecked Sendable {
 }
 
 enum SummaryRuntime {
-    private static func schema(useSourceExcerpts: Bool) -> String {
+    private static func schema(useSourceExcerpts: Bool, style: SummaryStyle) -> String {
         let fields = useSourceExcerpts ? #""quote":{"type":"string"}"# : #""quote":{"type":"string"},"fact":{"type":"string"}"#
         let required = useSourceExcerpts ? #""quote""# : #""quote","fact""#
-        return #"{"type":"object","properties":{"title":{"type":"string"},"points":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"object","properties":{\#(fields)},"required":[\#(required)],"additionalProperties":false}}},"required":["title","points"],"additionalProperties":false}"#
+        return #"{"type":"object","properties":{"title":{"type":"string"},"points":{"type":"array","minItems":1,"maxItems":\#(style.maximumPoints),"items":{"type":"object","properties":{\#(fields)},"required":[\#(required)],"additionalProperties":false}}},"required":["title","points"],"additionalProperties":false}"#
     }
 
-    static func run(executable: URL, model: URL, prompt: String, instructions: String, useSourceExcerpts: Bool = false) async throws -> String {
+    static func run(executable: URL, model: URL, prompt: String, instructions: String, useSourceExcerpts: Bool = false,
+                    style: SummaryStyle = .standard) async throws -> String {
         let state = RunningSummaryProcess()
         let result: String
         do {
@@ -98,7 +120,7 @@ enum SummaryRuntime {
                     DispatchQueue.global(qos: .utility).async {
                         continuation.resume(with: Result {
                             try execute(executable: executable, model: model, prompt: prompt, instructions: instructions,
-                                        useSourceExcerpts: useSourceExcerpts, state: state)
+                                        useSourceExcerpts: useSourceExcerpts, state: state, style: style)
                         })
                     }
                 }
@@ -112,7 +134,7 @@ enum SummaryRuntime {
     }
 
     private static func execute(executable: URL, model: URL, prompt: String, instructions: String, useSourceExcerpts: Bool,
-                                state: RunningSummaryProcess) throws -> String {
+                                state: RunningSummaryProcess, style: SummaryStyle) throws -> String {
         let input = Pipe()
         let output = Pipe()
         let child = Process()
@@ -120,10 +142,16 @@ enum SummaryRuntime {
         child.currentDirectoryURL = executable.deletingLastPathComponent()
         // No inherited HF credentials, proxy settings, logging paths or prompt-cache settings.
         child.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "TERM": "dumb"]
+        let predictionLimit: Int
+        switch style {
+        case .concise: predictionLimit = 512
+        case .standard: predictionLimit = 1024
+        case .detailed: predictionLimit = 1536
+        }
         child.arguments = ["--model", model.path, "--offline", "--jinja", "--conversation", "--single-turn",
                            "--reasoning", "off", "--no-display-prompt", "--simple-io", "--no-warmup",
-                           "--ctx-size", "8192", "--predict", "768", "--temp", "0.2", "--seed", "42",
-                           "--verbosity", "0", "--json-schema", schema(useSourceExcerpts: useSourceExcerpts), "--system-prompt", instructions,
+                           "--ctx-size", "8192", "--predict", String(predictionLimit), "--temp", "0.2", "--seed", "42",
+                           "--verbosity", "0", "--json-schema", schema(useSourceExcerpts: useSourceExcerpts, style: style), "--system-prompt", instructions,
                            "--file", "/dev/stdin"]
         child.standardInput = input
         child.standardOutput = output
