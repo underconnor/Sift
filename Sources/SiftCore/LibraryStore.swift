@@ -158,19 +158,34 @@ public final class LibraryStore: Sendable {
 
     public func categories() throws -> [RecordingCategory] {
         guard let root = try existingRoot() else { return [] }
-        return try root.withLock(exclusive: false) {
-            guard try root.info("categories.json") != nil else { return [] }
-            let result = try Self.decoder().decode([RecordingCategory].self, from: root.read("categories.json", maximum: Self.metadataLimit))
-            guard Set(result.map(\.id)).count == result.count else { throw LibraryError.invalidDocument }
-            return result
+        return try root.withLock(exclusive: false) { try readCategories(in: root) }
+    }
+
+    public struct CategoriesChanged: LocalizedError {
+        public var errorDescription: String? { "The categories have changed. Reload the library and try again." }
+    }
+
+    /// Verify the existing file, and optionally the caller's snapshot, before replacing it.
+    public func saveCategories(_ categories: [RecordingCategory], expectedCurrent: [RecordingCategory]? = nil) throws {
+        let payload = try Self.encode(Self.orderedCategories(categories))
+        let expected = try expectedCurrent.map(Self.orderedCategories)
+        let root = try LibraryDirectory.openRoot(rootURL, create: true)
+        try root.withLock(exclusive: true) {
+            let previous = try readCategories(in: root)
+            if let expected, expected != previous { throw CategoriesChanged() }
+            try root.replace("categories.json", with: payload)
         }
     }
 
-    public func saveCategories(_ categories: [RecordingCategory]) throws {
+    private func readCategories(in root: LibraryDirectory) throws -> [RecordingCategory] {
+        guard try root.info("categories.json") != nil else { return [] }
+        let data = try root.read("categories.json", maximum: Self.metadataLimit)
+        return try Self.orderedCategories(Self.decoder().decode([RecordingCategory].self, from: data))
+    }
+
+    private static func orderedCategories(_ categories: [RecordingCategory]) throws -> [RecordingCategory] {
         guard Set(categories.map(\.id)).count == categories.count else { throw LibraryError.invalidDocument }
-        let payload = try Self.encode(categories)
-        let root = try LibraryDirectory.openRoot(rootURL, create: true)
-        try root.withLock(exclusive: true) { try root.replace("categories.json", with: payload) }
+        return CategoryTree(categories).ordered
     }
 
     public func search(_ query: String) throws -> [RecordingDocument] {

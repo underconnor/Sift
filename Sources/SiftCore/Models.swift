@@ -77,11 +77,13 @@ public struct RecordingCategory: Codable, Sendable, Identifiable, Hashable {
     public var id: UUID
     public var name: String
     public var color: String
+    public var parentID: UUID?
 
-    public init(id: UUID = UUID(), name: String, color: String = "#527F71") {
+    public init(id: UUID = UUID(), name: String, color: String = "#527F71", parentID: UUID? = nil) {
         self.id = id
         self.name = name
         self.color = color
+        self.parentID = parentID
     }
 }
 

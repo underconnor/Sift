@@ -127,3 +127,11 @@ The older checklist below records the original preview's evidence. [Current loca
 - [x] Reproduce missing illustration in Finder, restore icon-view defaults and accommodate the visible tab strip.
 - [x] Keep the existing title when automatic naming is disabled before summary delivery.
 - [x] Clarify provider transfer timing and distinguish saved keys from keys requiring a connection.
+
+## 0.6.0
+
+- [x] Compact first launch and migrate a large restored frame once. Respect later user sizing.
+- [x] Organize recordings with nested folders, ordering, drag targets, a favorites filter and accessible menu alternatives.
+- [x] Align folder glyphs and text, preserve keyboard focus and keep routine recording rows free of decorative icons.
+- [x] Repeat native synthetic drag, save, search, rename and keyboard checks after independent review. Verify old categories, cycles and conflicting folder writes in tests.
+- [ ] Two-hour capture and sustained power comparison remain deferred. See [scope and verification](docs/release-0.6.0.md).

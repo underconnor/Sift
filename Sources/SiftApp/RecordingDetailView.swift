@@ -330,10 +330,10 @@ struct RecordingDetailView: View {
             HStack(spacing: 8) {
                 Menu {
                     Picker(language.text("카테고리", "Category"), selection: Binding<UUID?>(get: { document.categoryID }, set: { value in
-                        model.patch(id: document.id) { $0.categoryID = value }
+                        model.moveRecording(document.id, to: value)
                     })) {
                         Text(language.text("미분류", "Uncategorized")).tag(UUID?.none)
-                        ForEach(model.categories) { Text($0.name).tag(Optional($0.id)) }
+                        ForEach(model.categoryTree.ordered) { Text(model.folderPath($0.id)).tag(Optional($0.id)) }
                     }.pickerStyle(.inline)
                 } label: {
                     HStack(spacing: 5) {

@@ -4,19 +4,15 @@ import SiftCore
 struct WorkspaceView: View {
     @EnvironmentObject private var model: WorkspaceModel
     @Environment(\.interfaceLanguage) private var language
-    @State private var categoryName = ""
     @State private var deleteTarget: RecordingDocument?
     @State private var showTable = false
-    @State private var renamedCategory: RecordingCategory?
     @State private var renamedRecording: RecordingTitleRename?
     @State private var tableCategory: UUID?
     @State private var tableSort = LibrarySort.updated
     @State private var showingPendingResults = false
     @State private var lastTabs: [UUID: DocumentTab] = [:]
-    @State private var collapsedCategories: Set<UUID?> = []
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @FocusState private var searching: Bool
-    @FocusState private var focusedRecording: UUID?
 
     private var recordingSelection: Binding<UUID?> {
         Binding(get: { showTable ? nil : model.selection }, set: { value in
@@ -27,7 +23,7 @@ struct WorkspaceView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
-                .navigationSplitViewColumnWidth(min: 207, ideal: 248, max: 330)
+                .navigationSplitViewColumnWidth(min: 215, ideal: 258, max: 330)
         } detail: {
             VStack(spacing: 0) {
                 if let message = model.errorMessage {
@@ -73,12 +69,13 @@ struct WorkspaceView: View {
                 }
             }
         }
-        .frame(minWidth: columnVisibility == .detailOnly ? 620 : 960, minHeight: 642)
+        .frame(minWidth: columnVisibility == .detailOnly ? 600 : 830, minHeight: 552)
         .sheet(isPresented: Binding(get: { model.showCloudConsent }, set: { if !$0 { model.dismissCloudConsent() } })) {
             CloudConsentView().environmentObject(model).siftInterfaceLanguage(model.preferences.interfaceLanguage)
         }
         .sheet(isPresented: $model.showCommandSearch) {
             CommandSearchView { item, query in
+                model.search = ""; model.filter = .all
                 select(item.id)
                 model.tab = item.field == "notes" ? .notes : (item.field == "summary" ? .summary : .transcript)
                 model.transcriptSearch = item.field == "transcript" ? query : ""
@@ -87,33 +84,6 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $showingPendingResults) {
             PendingCloudResultsView().environmentObject(model).siftInterfaceLanguage(model.preferences.interfaceLanguage)
-        }
-        .sheet(isPresented: $model.showCategorySetup) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(language.text("새 카테고리", "New category")).font(.headline)
-                TextField(language.text("카테고리 이름", "Category name"), text: $categoryName).textFieldStyle(.roundedBorder)
-                HStack {
-                    Spacer()
-                    Button(language.text("취소", "Cancel")) { model.showCategorySetup = false }.keyboardShortcut(.cancelAction)
-                    Button(language.text("만들기", "Create")) {
-                        model.addCategory(name: categoryName); categoryName = ""; model.showCategorySetup = false
-                    }.disabled(categoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                     .keyboardShortcut(.defaultAction)
-                }
-            }.padding(20).frame(width: 330)
-        }
-        .sheet(item: $renamedCategory) { category in
-            VStack(alignment: .leading, spacing: 16) {
-                Text(language.text("카테고리 이름 변경", "Rename category")).font(.headline)
-                TextField(language.text("카테고리 이름", "Category name"), text: $categoryName).textFieldStyle(.roundedBorder)
-                HStack {
-                    Button(language.text("취소", "Cancel")) { renamedCategory = nil }.keyboardShortcut(.cancelAction)
-                    Spacer()
-                    Button(language.text("저장", "Save")) {
-                        if model.renameCategory(id: category.id, name: categoryName) { renamedCategory = nil; categoryName = "" }
-                    }.keyboardShortcut(.defaultAction).disabled(categoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }.padding(24).frame(width: 360)
         }
         .sheet(item: $renamedRecording) { target in
             RecordingTitleEditor(target: target)
@@ -148,17 +118,8 @@ struct WorkspaceView: View {
                 }.font(SiftTypography.sidebar).padding(.horizontal, 9).frame(height: 28)
                     .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
             }.padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 14)
-            HStack {
-                Text(language.text("녹음", "Recordings")).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Menu {
-                    Button(language.text("카테고리 추가…", "Add category…"), systemImage: "folder.badge.plus") { categoryName = ""; model.showCategorySetup = true }
-                    Button(language.text("오디오 가져오기…", "Import audio…"), systemImage: "square.and.arrow.down") { model.importAudio() }
-                    Button(language.text("목록을 표로 보기", "View library as table"), systemImage: "tablecells") { showTable = true }
-                } label: { Label(language.text("라이브러리 작업", "Library actions"), systemImage: "ellipsis").labelStyle(.iconOnly) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(language.text("라이브러리 작업", "Library actions"))
-            }.padding(.horizontal, 16).padding(.bottom, 4)
-            groupedRecordings
+            LibrarySidebar(showTable: $showTable, select: select, rename: beginRename, delete: { deleteTarget = $0 })
+                .frame(maxHeight: .infinity, alignment: .top)
             if let id = model.recordingID, id != model.selection || showTable {
                 Button {
                     select(id)
@@ -179,115 +140,11 @@ struct WorkspaceView: View {
         }
     }
 
-    private var groupedRecordings: some View {
-        let documents = model.visibleDocuments
-        let validIDs = Set(model.categories.map(\.id))
-        let groups = Dictionary(grouping: documents) { doc in doc.categoryID.flatMap { validIDs.contains($0) ? $0 : nil } }
-        return ScrollViewReader { proxy in
-        List {
-            if !model.search.isEmpty && documents.isEmpty {
-                Text(language.text("검색 결과가 없습니다", "No matches")).font(.callout).foregroundStyle(.secondary)
-            }
-            ForEach(model.categories) { category in
-                if model.search.isEmpty || groups[category.id] != nil {
-                    Section(isExpanded: expansion(for: category.id)) {
-                        ForEach(groups[category.id] ?? []) { row($0) }
-                    } header: {
-                        Text(category.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                            .contextMenu {
-                                Button(language.text("이름 변경…", "Rename…")) { categoryName = category.name; renamedCategory = category }
-                                Button(language.text("카테고리 삭제", "Delete category"), role: .destructive) { model.removeCategory(category) }
-                            }
-                    }
-                }
-            }
-            if let unfiled = groups[nil] {
-                if model.categories.isEmpty {
-                    ForEach(unfiled) { row($0) }
-                } else {
-                    Section(language.text("미분류", "Uncategorized"), isExpanded: expansion(for: nil)) { ForEach(unfiled) { row($0) } }
-                }
-            }
-        }.listStyle(.sidebar).environment(\.defaultMinListRowHeight, 30)
-            .onMoveCommand(perform: moveRecording)
-            .onChange(of: model.selection) { _, id in
-                if let id {
-                    proxy.scrollTo(id)
-                    DispatchQueue.main.async { if model.selection == id { focusedRecording = id } }
-                }
-            }
-            .onAppear { if let id = model.selection { proxy.scrollTo(id) } }
-        }
-    }
-
-    private func moveRecording(_ direction: MoveCommandDirection) {
-        let validIDs = Set(model.categories.map(\.id))
-        let groups = Dictionary(grouping: model.visibleDocuments) { doc in doc.categoryID.flatMap { validIDs.contains($0) ? $0 : nil } }
-        let ordered = model.categories.filter { !collapsedCategories.contains($0.id) || !model.search.isEmpty }.flatMap { groups[$0.id] ?? [] }
-            + ((!collapsedCategories.contains(nil) || model.categories.isEmpty || !model.search.isEmpty) ? (groups[nil] ?? []) : [])
-        guard !ordered.isEmpty else { return }
-        let current = ordered.firstIndex { $0.id == (focusedRecording ?? model.selection) }
-        let target: UUID?
-        if direction == .up { target = ordered[max(0, (current ?? 1) - 1)].id }
-        else if direction == .down { target = ordered[min(ordered.count - 1, (current ?? -1) + 1)].id }
-        else { target = nil }
-        if let target { select(target); focusedRecording = target }
-    }
-
-    private func expansion(for category: UUID?) -> Binding<Bool> {
-        Binding(get: { !model.search.isEmpty || !collapsedCategories.contains(category) }, set: { expanded in
-            if expanded { collapsedCategories.remove(category) } else { collapsedCategories.insert(category) }
-        })
-    }
-
-    private func row(_ document: RecordingDocument) -> some View {
-        Button { select(document.id); focusedRecording = document.id } label: { HStack(spacing: 6) {
-            Text(document.title.isEmpty ? language.text("제목 없는 녹음", "Untitled recording") : document.title)
-                .font(SiftTypography.sidebar).lineLimit(1).truncationMode(.tail)
-            Spacer(minLength: 0)
-            if document.pendingLocalFinalizationFrom != nil {
-                Image(systemName: "clock").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    .accessibilityLabel(language.text("전사 마무리 대기", "Transcription pending")).help(language.text("전사 마무리 대기", "Transcription pending"))
-            }
-            if model.recordingID == document.id {
-                Image(systemName: model.recordingNeedsSave ? "exclamationmark.circle" : (model.startingRecording && !model.capture.isRecording ? "hourglass" : "record.circle"))
-                    .accessibilityLabel(model.recordingStatus)
-            } else if model.busyRecordings.contains(document.id) {
-                ProgressView().controlSize(.mini)
-            } else if document.status == .failed {
-                Image(systemName: "exclamationmark.circle").accessibilityLabel(language.text("확인 필요", "Needs attention"))
-            }
-        }.frame(maxWidth: .infinity, minHeight: 30, alignment: .leading).contentShape(Rectangle()) }
-            .buttonStyle(.plain).foregroundStyle(.primary)
-            .simultaneousGesture(TapGesture(count: 2).onEnded { beginRename(document.id) })
-            .id(document.id)
-            .focusable().focused($focusedRecording, equals: document.id)
-            .modifier(KeyboardFocusRing(focused: focusedRecording == document.id))
-            .onKeyPress(.downArrow) { moveRecording(.down); return .handled }
-            .onKeyPress(.upArrow) { moveRecording(.up); return .handled }
-            .listRowBackground(!showTable && model.selection == document.id ? Color.primary.opacity(0.08) : .clear)
-            .accessibilityAddTraits(!showTable && model.selection == document.id ? .isSelected : [])
-            .help(document.title).contextMenu {
-            Button(language.text("이름 변경…", "Rename…")) { beginRename(document.id) }
-            Menu(language.text("카테고리로 이동", "Move to category")) {
-                Button(language.text("미분류", "Uncategorized")) { model.patch(id: document.id) { $0.categoryID = nil } }
-                ForEach(model.categories) { category in
-                    Button(category.name) { model.patch(id: document.id) { $0.categoryID = category.id } }
-                }
-            }
-            Button(language.text("Finder에서 보기", "Show in Finder")) { model.revealRecording(document) }
-            Button(language.text("전사 내보내기…", "Export transcript…")) { model.exportTranscript(document) }
-            Divider()
-            Button(language.text("삭제…", "Delete…"), role: .destructive) { deleteTarget = document }
-                .disabled(model.recordingID == document.id || model.busyRecordings.contains(document.id))
-        }
-    }
-
     private var libraryTable: some View {
         Table(tableDocuments, selection: recordingSelection) {
             TableColumn(language.text("제목", "Title")) { Text($0.title).lineLimit(1) }
             TableColumn(language.text("카테고리", "Category")) { document in
-                Text(model.categories.first { $0.id == document.categoryID }?.name ?? language.text("미분류", "Uncategorized"))
+                Text(document.categoryID.map(model.folderPath) ?? language.text("미분류", "Uncategorized"))
                     .foregroundStyle(.secondary).lineLimit(1)
             }.width(min: 100, ideal: 140, max: 180)
             TableColumn(language.text("태그", "Tags")) { Text($0.tags.map { "#" + $0 }.joined(separator: " ")).lineLimit(1).foregroundStyle(.secondary) }
@@ -302,7 +159,7 @@ struct WorkspaceView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Menu {
                         Button(language.text("모든 카테고리", "All categories")) { tableCategory = nil }
-                        ForEach(model.categories) { category in Button(category.name) { tableCategory = category.id } }
+                        ForEach(model.categoryTree.ordered) { category in Button(model.folderPath(category.id)) { tableCategory = category.id } }
                     } label: { Label(model.categories.first { $0.id == tableCategory }?.name ?? language.text("모든 카테고리", "All categories"), systemImage: "line.3.horizontal.decrease") }
                     Menu {
                         ForEach(LibrarySort.allCases, id: \.self) { sort in
@@ -317,7 +174,13 @@ struct WorkspaceView: View {
     }
 
     private var tableDocuments: [RecordingDocument] {
-        let items = model.visibleDocuments.filter { tableCategory == nil || !model.categories.contains(where: { $0.id == tableCategory }) || $0.categoryID == tableCategory }
+        let included = tableCategory.flatMap { id in
+            model.categories.contains { $0.id == id } ? model.categoryTree.subtree(id) : nil
+        }
+        let items = model.visibleDocuments.filter { doc in
+            guard let included else { return true }
+            return doc.categoryID.map(included.contains) == true
+        }
         return items.sorted { first, second in
             switch tableSort {
             case .updated: first.updatedAt > second.updatedAt

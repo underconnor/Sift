@@ -116,3 +116,10 @@ Demonstrate real local model inference, visible incremental text before stop, im
 - Revise the DMG window and layout. The new request supersedes the previous signing-only limit. Notarize, publish a GitHub introduction and register Sift on apps.flyjung.kr.
 - Keep the API provider and model in Settings. Start summary generation immediately, without a Keychain dialog on each request. Retain secure storage if the repeated prompts can be removed.
 - Make summaries more useful. Add concise and detailed regeneration with polished controls. When enabled, summarize automatically after recording. Preserve manually edited titles.
+
+## 0.6.0 — compact library
+
+- Reduce startup window size. Align the disclosure arrows, indentation and selection area.
+- Allow recordings to be dragged into folders or added to favorites. Reorder and nest folders, including 26수업 → 인공지능입문 → recording.
+- Keep icons sparse. Retain a folder glyph to distinguish folders from recording titles.
+- Continue through independent critique, corrections, UI and functional validation. Leave the two-hour continuous recording and energy comparison deferred.

@@ -83,11 +83,11 @@ figcaption i { display: inline-block; width: 13px; height: 10px; border: 1.4px s
 .traffic i:nth-child(3) { background: #85ac87 }
 .app-brand { gap: 3px; font-size: 21px; margin-bottom: 26px }
 .lib-label { margin: 0 0 9px 9px; color: var(--muted); font-size: 11px; font-weight: 600 }
-.lib-folder, .lib-selected, .lib-foot { display: flex; gap: 8px; align-items: center; font-size: 13px }
+.lib-folder, .lib-foot { display: flex; gap: 8px; align-items: center; font-size: 13px }
 .lib-folder { padding: 7px 8px; font-weight: 600 }
 .lib-folder .icon { width: 15px; color: var(--muted) }
-.lib-selected { background: var(--selected); border-radius: 6px; padding: 9px; font-weight: 550; letter-spacing: -.02em; font-size: 12px }
-.lib-selected .icon { width: 14px; color: var(--accent) }
+.lib-selected { background: var(--selected); border-radius: 6px; padding: 9px 6px 9px 40px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; letter-spacing: -.02em; font-size: 12px }
+.lib-child { margin-left: 16px }
 .lib-foot { margin: auto 6px 0; padding-top: 30px; color: var(--muted); font-size: 11px }
 .lib-foot .icon { width: 13px }
 .reader { min-width: 0; padding: 19px clamp(20px, 2.8vw, 44px) 23px }

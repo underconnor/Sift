@@ -28,12 +28,16 @@ final class WorkspaceModel: ObservableObject {
     private var recordingPreferences: SiftPreferences?
     var localTasks: [UUID: Task<Void, Never>] = [:]
     private(set) var localAI: LocalWorkspaceController!
-    @Published var documents: [RecordingDocument] = []
-    @Published var categories: [RecordingCategory] = []
+    var sidebarCache: (collapsed: Set<UUID?>, rows: [SidebarRow])?
+    @Published var documents: [RecordingDocument] = [] { didSet { sidebarCache = nil } }
+    @Published var categories: [RecordingCategory] = [] {
+        didSet { categoryTree = CategoryTree(categories); sidebarCache = nil }
+    }
+    private(set) var categoryTree = CategoryTree([])
     private(set) var documentNavigationID = UUID()
     @Published var selection: UUID? { didSet { if selection != oldValue { documentNavigationID = UUID(); stopPlayback(); transcriptSearch = "" } } }
-    @Published var filter: LibraryFilter = .all
-    @Published var search = ""
+    @Published var filter: LibraryFilter = .all { didSet { sidebarCache = nil } }
+    @Published var search = "" { didSet { sidebarCache = nil } }
     @Published var transcriptSearch = ""
     @Published var showCommandSearch = false
     @Published var transcriptEditorID: UUID?
@@ -54,7 +58,6 @@ final class WorkspaceModel: ObservableObject {
     var cloudUsageRefreshTask: Task<Void, Never>?
     @Published var tab: DocumentTab = .transcript { didSet { if tab != oldValue { documentNavigationID = UUID() } } }
     @Published var showRecordingSetup = false
-    @Published var showCategorySetup = false
     @Published var showCloudConsent = false
     var summaryQueue: [SummaryRequest] = []
     @Published var summarizing = [UUID: SummaryStyle]()
@@ -254,17 +257,19 @@ final class WorkspaceModel: ObservableObject {
     }
 
     var visibleDocuments: [RecordingDocument] {
-        documents.filter { document in
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchingFolders = query.isEmpty ? Set<UUID>() : categoryTree.matchingFolders(query)
+        let subtree: Set<UUID>? = if case .category(let id) = filter { categoryTree.subtree(id) } else { nil }
+        return documents.filter { document in
             let inFilter: Bool
             switch filter {
             case .all: inFilter = true
             case .favorites: inFilter = document.isFavorite
             case .recent: inFilter = document.createdAt > Date().addingTimeInterval(-7 * 86400)
-            case .category(let id): inFilter = document.categoryID == id
+            case .category: inFilter = document.categoryID.map { subtree?.contains($0) == true } ?? false
             }
             guard inFilter else { return false }
-            let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-            return query.isEmpty || ([document.title, document.notes, document.summary] + document.tags + document.displaySegments.map(\.text)).contains { $0.localizedStandardContains(query) }
+            return query.isEmpty || document.categoryID.map(matchingFolders.contains) == true || ([document.title, document.notes, document.summary] + document.tags + document.displaySegments.map(\.text)).contains { $0.localizedStandardContains(query) }
         }.sorted { $0.createdAt > $1.createdAt }
     }
 
@@ -466,34 +471,6 @@ final class WorkspaceModel: ObservableObject {
         if failure == nil { activityMessage = preferences.interfaceLanguage.text("원본을 저장했습니다. 남은 전사를 정리합니다.", "Original audio saved. Finishing the remaining transcript.") }
         if let completedPreferences { finishLocalProcessing(id: id, preferences: completedPreferences, finalizeFrom: finalizeFrom) }
         return true
-    }
-
-    func addCategory(name: String) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-        let category = RecordingCategory(name: name)
-        do { try store?.saveCategories(categories + [category]); categories.append(category) }
-        catch { errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
-    }
-
-    @discardableResult
-    func renameCategory(id: UUID, name: String) -> Bool {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let index = categories.firstIndex(where: { $0.id == id }), let store else { return false }
-        var updated = categories
-        updated[index].name = name
-        do { try store.saveCategories(updated); categories = updated; return true }
-        catch { errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage); return false }
-    }
-
-    func removeCategory(_ category: RecordingCategory) {
-        let remaining = categories.filter { $0.id != category.id }
-        do {
-            try store?.saveCategories(remaining)
-            categories = remaining
-            for document in documents where document.categoryID == category.id { patch(id: document.id) { $0.categoryID = nil } }
-            if filter == .category(category.id) { filter = .all }
-        } catch { errorMessage = LocalWorkspaceController.displayMessage(error.localizedDescription, language: preferences.interfaceLanguage) }
     }
 
     func deleteRecording(_ id: UUID) {

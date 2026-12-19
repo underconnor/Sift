@@ -15,14 +15,16 @@ struct SiftApp: App {
     private var language: InterfaceLanguage { workspace.preferences.interfaceLanguage }
 
     var body: some Scene {
+        let startupSize = NSScreen.main.map { StartupWindow.defaultSize(for: $0.visibleFrame.size) } ?? StartupWindow.preferredSize
         WindowGroup("Sift", for: WorkspaceWindow.self) { _ in
             WorkspaceView()
+                .background(StartupWindowAccessor())
                 .environmentObject(workspace)
                 .tint(.siftAccent)
                 .siftInterfaceLanguage(workspace.preferences.interfaceLanguage)
                 .onAppear { delegate.workspace = workspace; workspace.activateLocalModels() }
         } defaultValue: { .library }
-        .defaultSize(width: 1380, height: 880)
+        .defaultSize(width: startupSize.width, height: startupSize.height)
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .appInfo) {
