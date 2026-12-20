@@ -135,3 +135,13 @@ The older checklist below records the original preview's evidence. [Current loca
 - [x] Align folder glyphs and text, preserve keyboard focus and keep routine recording rows free of decorative icons.
 - [x] Repeat native synthetic drag, save, search, rename and keyboard checks after independent review. Verify old categories, cycles and conflicting folder writes in tests.
 - [ ] Two-hour capture and sustained power comparison remain deferred. See [scope and verification](docs/release-0.6.0.md).
+
+## 0.6.1
+
+- [x] List loose recordings at the top level, without a synthetic folder or an empty category badge. Keep a menu action and a header drop target for removing a recording from its folder.
+- [x] Reduce and bound indentation, wrap long titles to two lines, and keep folder glyphs and a stable favorite target. Check 215, 258 and 330 pt sidebars with Korean and English text.
+- [x] Constrain both columns to the visible height and recheck the last row, player, sidebar footer, keyboard outline and optional tags.
+- [x] Move capture checkpoint I/O and imports off the main actor. Preserve current text after write failures, protect manual saves, release the sleep assertion on pause/stop and stop the paused elapsed timer.
+- [x] Verify the latest caption survives a blocked storage write followed by a pause, even without another timer tick. Confirm a failing writer does not start an immediate retry.
+- [x] Exercise navigation, partial-file cleanup, final-save retry, search while captions change and cancellation using synthetic fixtures. See [release checks](docs/release-0.6.1.md).
+- [ ] Long recording and sustained power checks remain deferred.
